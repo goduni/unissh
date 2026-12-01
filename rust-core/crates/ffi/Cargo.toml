@@ -30,7 +30,7 @@ unissh-ssh-agent = { path = "../ssh-agent" }
 unissh-ssh-transport = { path = "../ssh-transport" }
 unissh-sync = { path = "../sync" }
 
-uniffi = { version = "0.32", features = ["cli"] }
+uniffi = { version = "0.33", features = ["cli"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 # Logging facade — events surface through whatever logger the host installs
 # (tauri-plugin-log in the app; a no-op in tests). Metadata only, never secrets.
