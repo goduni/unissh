@@ -63,6 +63,10 @@ allow = [
     # webpki-roots ships its trust-store data under CDLA-Permissive-2.0
     # (pulled in transitively via sqlx -> unissh-server).
     "CDLA-Permissive-2.0",
+    # sqlcipher-src bundles SQLite (blessing) and libtomcrypt (WTFPL) alongside
+    # SQLCipher (BSD-3-Clause) and its Rust wrapper (MIT).
+    "blessing",
+    "WTFPL",
 ]
 
 [bans]
