@@ -168,6 +168,17 @@ export const ru = {
     "hostMenuGranted": "Хост добавлен в доступ {{name}}",
     "hostMenuRemoved": "Хост убран из доступа {{name}}",
     "hostMenuRevoked": "Доступ MCP для {{name}} отозван",
+    "vaultScopeToggle": "Все хосты в этом волте",
+    "vaultScopeHint": "Автоматически включает новые хосты этого волта, пока доверие волта не меняется.",
+    "vaultScopeBadge": "Все хосты волта",
+    "vaultScopeMode": "Политика подтверждения для этого волта",
+    "allShort": "Все",
+    "hostPolicyFor": "Подтверждение команд для {{name}}",
+    "modeShort": {
+      "default": "По умолчанию",
+      "manual": "Подтверждать",
+      "trusted": "Доверять"
+    },
     "deleteTitle": "Удалить {{name}}?",
     "deleteBody": "Токен перестанет работать. Доступ к хостам и активные MCP-сессии этого приложения будут отозваны.",
 

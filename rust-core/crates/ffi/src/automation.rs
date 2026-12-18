@@ -280,6 +280,14 @@ pub(super) fn rehome_access(storage: &Storage, old: &str, new: &str) -> Result<(
             }
         }
         if let Some(map) = consent
+            .get_mut("target_approval_modes")
+            .and_then(|v| v.as_object_mut())
+        {
+            if rekey_target_map(map, old, new) {
+                changed = true;
+            }
+        }
+        if let Some(map) = consent
             .get_mut("target_fingerprints")
             .and_then(|v| v.as_object_mut())
         {
@@ -290,6 +298,27 @@ pub(super) fn rehome_access(storage: &Storage, old: &str, new: &str) -> Result<(
                 serde_json::from_str::<(String, String)>(k).is_ok_and(|(v, _)| v != old)
             });
             if map.len() != before {
+                changed = true;
+            }
+        }
+        if let Some(scopes) = consent
+            .get_mut("vault_scopes")
+            .and_then(|v| v.as_array_mut())
+        {
+            for scope in scopes {
+                if let Some(vault_id) = scope.get_mut("vault_id") {
+                    if vault_id.as_str() == Some(old) {
+                        *vault_id = new.into();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if let Some(map) = consent
+            .get_mut("vault_trust_fingerprints")
+            .and_then(|v| v.as_object_mut())
+        {
+            if map.remove(old).is_some() {
                 changed = true;
             }
         }
@@ -343,6 +372,17 @@ impl Core {
     /// Identity of the unlocked account that saved MCP consents are bound to; errors when locked.
     pub fn automation_access_fingerprint(&self) -> Result<Vec<u8>, FfiError> {
         self.with_state(|s| s.storage.automation_fingerprint().map_err(FfiError::other))
+    }
+
+    /// Trust fingerprint for one vault (membership, manifest, grants, epoch floor,
+    /// trust anchor and pinned member keys); errors when locked.
+    pub fn automation_vault_trust_fingerprint(&self, vault_id: &str) -> Result<Vec<u8>, FfiError> {
+        self.with_state(|s| {
+            let vid = resolve_vid(&s.storage, vault_id);
+            s.storage
+                .vault_trust_fingerprint(&vid)
+                .map_err(FfiError::other)
+        })
     }
 
     /// A lock/unlock or security-relevant local/synced write changes this snapshot.

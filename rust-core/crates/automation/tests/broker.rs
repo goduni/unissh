@@ -2306,3 +2306,235 @@ async fn trust_and_approve_promotes_manual_grant_and_rename_preserves_access() {
     b.revoke(None);
     assert!(b.advance_ticket_after_suspend(&before).is_err());
 }
+
+/// One integration can combine `Trusted` dev hosts and `Manual` prod hosts via
+/// per-target approval overrides; `list_targets` exposes each host's effective mode.
+#[tokio::test]
+async fn per_host_approval_modes_mix_trusted_and_manual_in_one_integration() {
+    struct Named(Fake);
+    impl Executor for Named {
+        fn revision(&self) -> Result<[u64; 2]> {
+            self.0.revision()
+        }
+        fn resolve(&self, vault: &str, profile: &str) -> Result<Target> {
+            let mut t = self.0.resolve(vault, profile)?;
+            t.info.label = profile.into();
+            t.fingerprint = format!("{vault}:{profile}").into_bytes();
+            Ok(t)
+        }
+        fn connect(
+            &self,
+            t: &Target,
+            s: Cancel,
+            d: Option<Instant>,
+            a: &str,
+        ) -> Result<Arc<dyn Connection>> {
+            self.0.connect(t, s, d, a)
+        }
+    }
+
+    let exec = Arc::new(Named(Fake::default()));
+    let b = Broker::new(exec.clone());
+    let ticket = b.grant_ticket().unwrap();
+    let mut modes = std::collections::BTreeMap::new();
+    modes.insert(("v".into(), "dev".into()), ApprovalMode::Trusted);
+    modes.insert(("v".into(), "prod".into()), ApprovalMode::Manual);
+    b.grant_configured(
+        "a",
+        "Claude Code".into(),
+        vec![("v".into(), "dev".into()), ("v".into(), "prod".into())],
+        Some(600),
+        &ticket,
+        GrantOptions {
+            approval_mode: ApprovalMode::Manual,
+            target_approval_modes: modes,
+            ..GrantOptions::default()
+        },
+    )
+    .unwrap();
+
+    let list = call(&b, "a", "list_targets", json!({})).await.unwrap();
+    let targets = list["targets"].as_array().unwrap();
+    let dev = targets.iter().find(|t| t["alias"] == "dev").unwrap();
+    let prod = targets.iter().find(|t| t["alias"] == "prod").unwrap();
+    assert_eq!(dev["approval_mode"], "trusted");
+    assert_eq!(prod["approval_mode"], "manual");
+
+    let dev_tid = dev["target_id"].as_str().unwrap();
+    let prod_tid = prod["target_id"].as_str().unwrap();
+
+    // Dev runs immediately without confirmation.
+    let r_dev = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"target_id": dev_tid, "command": "pwd"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_dev["state"], "completed");
+    assert_eq!(exec.0.execs.load(Ordering::SeqCst), 1);
+
+    // Prod waits for native manual approval.
+    let r_prod = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"target_id": prod_tid, "command": "pwd"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_prod["state"], "awaiting_approval");
+    assert_eq!(exec.0.execs.load(Ordering::SeqCst), 1);
+
+    // Approving prod runs it.
+    let prod_rid = r_prod["run_id"].as_str().unwrap();
+    b.approve(prod_rid, true).unwrap();
+    wait(&b, "a", prod_rid).await;
+    assert_eq!(exec.0.execs.load(Ordering::SeqCst), 2);
+
+    // Tightening dev from Trusted -> Manual must revoke existing sessions.
+    let s_dev = call(&b, "a", "open_ssh_session", json!({"target_id": dev_tid}))
+        .await
+        .unwrap()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!s_dev.is_empty());
+    let ticket = b.grant_ticket().unwrap();
+    let mut tightened_modes = std::collections::BTreeMap::new();
+    tightened_modes.insert(("v".into(), "prod".into()), ApprovalMode::Manual);
+    b.grant_configured(
+        "a",
+        "Claude Code".into(),
+        vec![("v".into(), "dev".into()), ("v".into(), "prod".into())],
+        Some(600),
+        &ticket,
+        GrantOptions {
+            approval_mode: ApprovalMode::Manual,
+            target_approval_modes: tightened_modes,
+            ..GrantOptions::default()
+        },
+    )
+    .unwrap();
+    let sessions = call(&b, "a", "list_ssh_sessions", json!({})).await.unwrap();
+    assert!(sessions["sessions"].as_array().unwrap().is_empty());
+}
+
+/// Explicit target inside a `Manual` vault scope inherits the vault's `Manual`
+/// policy even when the integration default is `Trusted`, and `trust_and_approve`
+/// with per-host overrides survives subsequent revision reconciliation.
+#[tokio::test]
+async fn vault_scope_mode_precedence_and_trust_and_approve_survive_reconcile() {
+    use unissh_automation::VaultScope;
+
+    struct ScopedFake {
+        inner: Fake,
+        saved: std::sync::Mutex<Vec<SavedAccess>>,
+    }
+    impl Executor for ScopedFake {
+        fn load_access(&self) -> Result<Vec<SavedAccess>> {
+            Ok(self.saved.lock().unwrap().clone())
+        }
+        fn save_access(&self, access: &[SavedAccess]) -> Result<()> {
+            *self.saved.lock().unwrap() = access.to_vec();
+            Ok(())
+        }
+        fn revision(&self) -> Result<[u64; 2]> {
+            self.inner.revision()
+        }
+        fn resolve(&self, vault: &str, profile: &str) -> Result<Target> {
+            let mut t = self.inner.resolve(vault, profile)?;
+            t.info.label = profile.into();
+            t.fingerprint = format!("{vault}:{profile}").into_bytes();
+            Ok(t)
+        }
+        fn list_vault_targets(&self, vault_id: &str) -> Result<Vec<String>> {
+            if vault_id == "prod" {
+                Ok(vec!["db1".into(), "db2".into()])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        fn vault_trust_fingerprint(&self, vault_id: &str) -> Result<Vec<u8>> {
+            Ok(format!("trust:{vault_id}").into_bytes())
+        }
+        fn connect(
+            &self,
+            t: &Target,
+            s: Cancel,
+            d: Option<Instant>,
+            a: &str,
+        ) -> Result<Arc<dyn Connection>> {
+            self.inner.connect(t, s, d, a)
+        }
+    }
+
+    let exec = Arc::new(ScopedFake {
+        inner: Fake::default(),
+        saved: std::sync::Mutex::new(Vec::new()),
+    });
+    let b = Broker::new(exec.clone());
+    let ticket = b.grant_ticket().unwrap();
+    // Default is Trusted, prod vault scope is Manual, and ("prod", "db1") is also passed explicitly.
+    b.grant_configured(
+        "a",
+        "Agent".into(),
+        vec![("prod".into(), "db1".into())],
+        Some(600),
+        &ticket,
+        GrantOptions {
+            approval_mode: ApprovalMode::Trusted,
+            vault_scopes: vec![VaultScope {
+                vault_id: "prod".into(),
+                approval_mode: Some(ApprovalMode::Manual),
+            }],
+            ..GrantOptions::default()
+        },
+    )
+    .unwrap();
+
+    let list = call(&b, "a", "list_targets", json!({})).await.unwrap();
+    let targets = list["targets"].as_array().unwrap();
+    let db1 = targets.iter().find(|t| t["alias"] == "db1").unwrap();
+    let db2 = targets.iter().find(|t| t["alias"] == "db2").unwrap();
+    // Both db1 and db2 must inherit the prod vault scope's Manual mode.
+    assert_eq!(db1["approval_mode"], "manual");
+    assert_eq!(db2["approval_mode"], "manual");
+
+    let db1_tid = db1["target_id"].as_str().unwrap().to_owned();
+    let db2_tid = db2["target_id"].as_str().unwrap().to_owned();
+
+    // Promote only db1 via trust_and_approve; db2 must stay Manual.
+    let pending = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"target_id": db1_tid, "command": "pwd"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending["state"], "awaiting_approval");
+    b.trust_and_approve(pending["run_id"].as_str().unwrap())
+        .unwrap();
+    wait(&b, "a", pending["run_id"].as_str().unwrap()).await;
+
+    // Bump DB revision to force `reconcile_revision`: db1 must stay Trusted and db2 must stay Manual.
+    exec.inner.revision.fetch_add(1, Ordering::SeqCst);
+    let after = call(&b, "a", "list_targets", json!({})).await.unwrap();
+    let after_targets = after["targets"].as_array().unwrap();
+    assert_eq!(
+        after_targets
+            .iter()
+            .find(|t| t["target_id"] == db1_tid)
+            .unwrap()["approval_mode"],
+        "trusted"
+    );
+    assert_eq!(
+        after_targets
+            .iter()
+            .find(|t| t["target_id"] == db2_tid)
+            .unwrap()["approval_mode"],
+        "manual"
+    );
+}

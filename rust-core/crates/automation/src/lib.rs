@@ -164,6 +164,15 @@ pub trait Executor: Send + Sync + 'static {
     fn access_fingerprint(&self) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
+    /// Lists host profile IDs currently inside `vault_id` for dynamic vault-level scopes.
+    fn list_vault_targets(&self, _vault_id: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Trust fingerprint for one vault (membership, manifest, trust anchor, epoch floor).
+    /// Non-empty when supported so dynamic vault scopes pause if vault trust changes.
+    fn vault_trust_fingerprint(&self, _vault_id: &str) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
     /// Starts a native recording of a run, or `None` when recording is off; errors
     /// when a required recording cannot be created.
     #[expect(
@@ -239,9 +248,60 @@ pub enum ApprovalMode {
     Trusted,
 }
 
+/// Dynamic vault-level grant scope: covers all hosts inside `vault_id`
+/// (up to the per-integration target cap) while that vault's trust state is unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultScope {
+    /// Vault identifier.
+    pub vault_id: String,
+    /// Optional command approval override for hosts in this vault; defaults to the grant's mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_mode: Option<ApprovalMode>,
+}
+
+/// Configuration for issuing an integration grant via [`Broker::grant_configured`].
+#[derive(Clone, Debug)]
+pub struct GrantOptions {
+    /// Default command approval mode for targets without an override.
+    pub approval_mode: ApprovalMode,
+    /// Maximum runtime per command in milliseconds (1..=86_400_000).
+    pub max_timeout_ms: u32,
+    /// Per-grant connection, command, and output ceilings.
+    pub limits: GrantLimits,
+    /// Optional per-host approval mode overrides keyed by `(vault_id, profile_id)`.
+    pub target_approval_modes: BTreeMap<(String, String), ApprovalMode>,
+    /// Optional dynamic vault scopes ("all hosts in vault X").
+    pub vault_scopes: Vec<VaultScope>,
+}
+
+impl Default for GrantOptions {
+    fn default() -> Self {
+        Self {
+            approval_mode: ApprovalMode::Manual,
+            max_timeout_ms: 600_000,
+            limits: GrantLimits::default(),
+            target_approval_modes: BTreeMap::new(),
+            vault_scopes: Vec::new(),
+        }
+    }
+}
+
 struct Grant {
     max_timeout_ms: u32,
     approval_mode: ApprovalMode,
+    /// Effective per-target approval mode overrides keyed by MCP `target_id`.
+    target_approval_modes: BTreeMap<String, ApprovalMode>,
+    /// Dynamic vault scopes and their verified trust fingerprints.
+    vault_scopes: Vec<VaultScope>,
+    vault_trust_fingerprints: BTreeMap<String, Vec<u8>>,
+    /// Vault trust fingerprints for all live targets (explicit and scoped) so
+    /// switching an explicit target to a dynamic vault scope preserves live sessions.
+    target_vault_trust: BTreeMap<String, Vec<u8>>,
+    /// Explicit `(vault_id, profile_id)` keys individually chosen by the user.
+    explicit_target_keys: std::collections::BTreeSet<String>,
+    /// Persisted per-target approval overrides keyed by [`access::target_key`].
+    explicit_approval_modes: BTreeMap<String, ApprovalMode>,
     limits: GrantLimits,
     slots: Arc<Limiter>,
     epoch: String,
@@ -252,6 +312,15 @@ struct Grant {
     shared_deadline: Arc<Mutex<Option<Instant>>>,
     targets: BTreeMap<String, Target>,
     consent_sig: Vec<u8>,
+}
+
+impl Grant {
+    fn approval_mode_for(&self, target_id: &str) -> ApprovalMode {
+        self.target_approval_modes
+            .get(target_id)
+            .copied()
+            .unwrap_or(self.approval_mode)
+    }
 }
 struct Session {
     created_unix_ms: u64,
@@ -319,6 +388,15 @@ struct TargetCheck {
     vault_id: String,
     profile_id: String,
     fingerprint: Vec<u8>,
+    explicit: bool,
+}
+
+struct ReconcileSnapshot {
+    consent_sig: Vec<u8>,
+    targets: Vec<TargetCheck>,
+    vault_scopes: Vec<VaultScope>,
+    vault_trust_fingerprints: BTreeMap<String, Vec<u8>>,
+    explicit_approval_modes: BTreeMap<String, ApprovalMode>,
 }
 
 /// The native authorization broker: owns grants, SSH sessions and command runs.
@@ -476,10 +554,6 @@ impl Broker {
         clippy::too_many_arguments,
         reason = "signature mirrors the native grant UI contract; a params struct would be an API change"
     )]
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "ToolError is the fixed MCP wire error set and carries no source by design"
-    )]
     pub fn grant_with_limits(
         &self,
         owner: &str,
@@ -491,13 +565,63 @@ impl Broker {
         max_timeout_ms: u32,
         limits: GrantLimits,
     ) -> Result<()> {
+        self.grant_configured(
+            owner,
+            label,
+            targets,
+            seconds,
+            ticket,
+            GrantOptions {
+                approval_mode,
+                max_timeout_ms,
+                limits,
+                target_approval_modes: BTreeMap::new(),
+                vault_scopes: Vec::new(),
+            },
+        )
+    }
+
+    /// Grants with full configuration: default approval mode, per-host approval
+    /// overrides, dynamic vault scopes, timeout ceiling and resource limits.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "ToolError is the fixed MCP wire error set and carries no source by design"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "validates ticket, resolves explicit targets and vault scopes, persists consent and publishes grant atomically"
+    )]
+    pub fn grant_configured(
+        &self,
+        owner: &str,
+        label: String,
+        targets: Vec<(String, String)>,
+        seconds: Option<u32>,
+        ticket: &str,
+        options: GrantOptions,
+    ) -> Result<()> {
+        let GrantOptions {
+            approval_mode,
+            max_timeout_ms,
+            limits,
+            target_approval_modes: raw_target_modes,
+            vault_scopes: raw_vault_scopes,
+        } = options;
         if !(1..=86_400_000).contains(&max_timeout_ms) {
             return Err(ToolError::TimeoutLimit);
         }
+        let mut vault_scopes = Vec::new();
+        let mut seen_vaults = std::collections::BTreeSet::new();
+        for scope in raw_vault_scopes {
+            if !scope.vault_id.is_empty() && seen_vaults.insert(scope.vault_id.clone()) {
+                vault_scopes.push(scope);
+            }
+        }
         if !limits.is_valid()
             || owner.is_empty()
-            || targets.is_empty()
+            || (targets.is_empty() && vault_scopes.is_empty())
             || targets.len() > 64
+            || vault_scopes.len() > 16
             || seconds == Some(0)
         {
             return Err(ToolError::TargetUnavailable);
@@ -511,7 +635,18 @@ impl Broker {
         }
         let fingerprint = self.executor.access_fingerprint()?;
         let existing_ids = self.existing_target_ids(owner);
+        let scope_modes: BTreeMap<String, ApprovalMode> = vault_scopes
+            .iter()
+            .filter_map(|s| s.approval_mode.map(|m| (s.vault_id.clone(), m)))
+            .collect();
+        let raw_explicit_modes: BTreeMap<String, ApprovalMode> = raw_target_modes
+            .into_iter()
+            .map(|((v, p), m)| (access::target_key(&v, &p), m))
+            .collect();
         let mut resolved = BTreeMap::new();
+        let mut resolved_modes = BTreeMap::new();
+        let mut explicit_infos = Vec::new();
+        let mut explicit_target_keys = std::collections::BTreeSet::new();
         let mut seen_keys = std::collections::BTreeSet::new();
         for (vault, profile) in targets {
             let key = access::target_key(&vault, &profile);
@@ -523,7 +658,50 @@ impl Broker {
                 return Err(ToolError::GrantExpired);
             }
             let tid = existing_ids.get(&key).cloned().unwrap_or_else(id);
+            let effective = raw_explicit_modes
+                .get(&key)
+                .copied()
+                .or_else(|| scope_modes.get(&vault).copied());
+            if let Some(mode) = effective {
+                resolved_modes.insert(tid.clone(), mode);
+            }
+            explicit_infos.push(target.info.clone());
+            explicit_target_keys.insert(key);
             resolved.insert(tid, target);
+        }
+        // Keep only overrides targeting explicitly selected hosts or scoped vaults.
+        let explicit_modes: BTreeMap<String, ApprovalMode> = raw_explicit_modes
+            .into_iter()
+            .filter(|(key, _)| {
+                explicit_target_keys.contains(key)
+                    || serde_json::from_str::<(String, String)>(key)
+                        .is_ok_and(|(v, _)| seen_vaults.contains(&v))
+            })
+            .collect();
+        let mut vault_trust_fingerprints = BTreeMap::new();
+        for scope in &vault_scopes {
+            let trust_fp = self.executor.vault_trust_fingerprint(&scope.vault_id)?;
+            let profile_ids = self.executor.list_vault_targets(&scope.vault_id)?;
+            vault_trust_fingerprints.insert(scope.vault_id.clone(), trust_fp);
+            self.expand_vault_scope(
+                scope,
+                &profile_ids,
+                revision,
+                &existing_ids,
+                None,
+                &explicit_modes,
+                &mut seen_keys,
+                &mut resolved,
+                &mut resolved_modes,
+            );
+        }
+        let mut target_vault_trust = vault_trust_fingerprints.clone();
+        for target in resolved.values() {
+            if !target_vault_trust.contains_key(&target.info.vault_id) {
+                if let Ok(fp) = self.executor.vault_trust_fingerprint(&target.info.vault_id) {
+                    target_vault_trust.insert(target.info.vault_id.clone(), fp);
+                }
+            }
         }
         if self.executor.revision()? != revision {
             return Err(ToolError::GrantExpired);
@@ -548,12 +726,16 @@ impl Broker {
         let consent_sig = self.save_grant(
             owner,
             &label,
+            &explicit_infos,
             &resolved,
             expires_unix,
             approval_mode,
             max_timeout_ms,
             limits,
             fingerprint,
+            explicit_modes.clone(),
+            vault_scopes.clone(),
+            vault_trust_fingerprints.clone(),
         )?;
         let until = seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds.into()));
         let policy_tightened = {
@@ -566,10 +748,35 @@ impl Broker {
                         (Some(old_exp), Some(new_exp)) => new_exp < old_exp,
                         (_, None) => false,
                     };
+                    let any_target_tightened = old.targets.keys().any(|tid| {
+                        let was_trusted = old.approval_mode_for(tid) == ApprovalMode::Trusted;
+                        let now_manual = resolved.contains_key(tid)
+                            && resolved_modes.get(tid).copied().unwrap_or(approval_mode)
+                                == ApprovalMode::Manual;
+                        was_trusted && now_manual
+                    });
+                    let any_empty_scope_tightened = old.vault_scopes.iter().any(|old_scope| {
+                        let has_live_targets = old
+                            .targets
+                            .values()
+                            .any(|t| t.info.vault_id == old_scope.vault_id);
+                        let was_trusted = old_scope.approval_mode.unwrap_or(old.approval_mode)
+                            == ApprovalMode::Trusted;
+                        let now_manual = vault_scopes
+                            .iter()
+                            .find(|s| s.vault_id == old_scope.vault_id)
+                            .is_some_and(|s| {
+                                s.approval_mode.unwrap_or(approval_mode) == ApprovalMode::Manual
+                            });
+                        !has_live_targets && was_trusted && now_manual
+                    });
                     old.targets.values().any(|t| t.fingerprint.is_empty())
                         || expiry_shortened
+                        || any_target_tightened
+                        || any_empty_scope_tightened
                         || (old.approval_mode == ApprovalMode::Trusted
-                            && approval_mode == ApprovalMode::Manual)
+                            && approval_mode == ApprovalMode::Manual
+                            && resolved_modes.is_empty())
                         || max_timeout_ms < old.max_timeout_ms
                         || limits.max_connections < old.limits.max_connections
                         || limits.max_active_commands < old.limits.max_active_commands
@@ -586,6 +793,12 @@ impl Broker {
                 Grant {
                     max_timeout_ms,
                     approval_mode,
+                    target_approval_modes: resolved_modes,
+                    vault_scopes,
+                    vault_trust_fingerprints,
+                    target_vault_trust,
+                    explicit_target_keys,
+                    explicit_approval_modes: explicit_modes,
                     limits,
                     slots: Limiter::new(limits.max_connections),
                     epoch: id(),
@@ -603,6 +816,12 @@ impl Broker {
                 owner,
                 label,
                 resolved,
+                resolved_modes,
+                vault_scopes,
+                vault_trust_fingerprints,
+                target_vault_trust,
+                explicit_target_keys,
+                explicit_modes,
                 until,
                 expires_unix,
                 revision,
@@ -626,6 +845,12 @@ impl Broker {
         owner: &str,
         label: String,
         resolved: BTreeMap<String, Target>,
+        target_approval_modes: BTreeMap<String, ApprovalMode>,
+        vault_scopes: Vec<VaultScope>,
+        vault_trust_fingerprints: BTreeMap<String, Vec<u8>>,
+        target_vault_trust: BTreeMap<String, Vec<u8>>,
+        explicit_target_keys: std::collections::BTreeSet<String>,
+        explicit_approval_modes: BTreeMap<String, ApprovalMode>,
         until: Option<Instant>,
         expires_unix: Option<u64>,
         revision: [u64; 2],
@@ -680,6 +905,12 @@ impl Broker {
         if let Some(grant) = state.grants.get_mut(owner) {
             grant.max_timeout_ms = max_timeout_ms;
             grant.approval_mode = approval_mode;
+            grant.target_approval_modes = target_approval_modes;
+            grant.vault_scopes = vault_scopes;
+            grant.vault_trust_fingerprints = vault_trust_fingerprints;
+            grant.target_vault_trust = target_vault_trust;
+            grant.explicit_target_keys = explicit_target_keys;
+            grant.explicit_approval_modes = explicit_approval_modes;
             grant.limits = limits;
             grant.slots.set_capacity(limits.max_connections);
             grant.label = label;
@@ -787,8 +1018,12 @@ impl Broker {
     /// live sessions and runs; only changed/deleted targets are dropped.
     /// Also checks persisted saved access so cross-process revocations or edits
     /// (e.g. `unissh mcp grants rm` from another process) take effect immediately.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "reconciles cross-process consent, explicit targets, dynamic vault scopes and session teardown in one pass"
+    )]
     fn reconcile_revision(&self, owner: &str, epoch: &str, revision: [u64; 2]) {
-        let snapshot: Option<(Vec<u8>, Vec<TargetCheck>)> = {
+        let snapshot: Option<ReconcileSnapshot> = {
             let state = lock(&self.state);
             state.grants.get(owner).and_then(|g| {
                 if g.epoch != epoch || g.revision == revision {
@@ -797,21 +1032,29 @@ impl Broker {
                 if g.targets.values().any(|t| t.fingerprint.is_empty()) {
                     return None;
                 }
-                Some((
-                    g.consent_sig.clone(),
-                    g.targets
+                Some(ReconcileSnapshot {
+                    consent_sig: g.consent_sig.clone(),
+                    targets: g
+                        .targets
                         .iter()
                         .map(|(tid, t)| TargetCheck {
                             tid: tid.clone(),
                             vault_id: t.info.vault_id.clone(),
                             profile_id: t.info.profile_id.clone(),
                             fingerprint: t.fingerprint.clone(),
+                            explicit: g.explicit_target_keys.contains(&access::target_key(
+                                &t.info.vault_id,
+                                &t.info.profile_id,
+                            )),
                         })
                         .collect(),
-                ))
+                    vault_scopes: g.vault_scopes.clone(),
+                    vault_trust_fingerprints: g.vault_trust_fingerprints.clone(),
+                    explicit_approval_modes: g.explicit_approval_modes.clone(),
+                })
             })
         };
-        let Some((consent_sig, snapshot)) = snapshot else {
+        let Some(snapshot) = snapshot else {
             self.revoke_expired(owner, epoch);
             return;
         };
@@ -819,7 +1062,7 @@ impl Broker {
             saved
                 .iter()
                 .find(|s| s.integration_id() == owner)
-                .is_some_and(|s| s.signature() == consent_sig)
+                .is_some_and(|s| s.signature() == snapshot.consent_sig)
         });
         if !consent_matches {
             self.revoke_expired(owner, epoch);
@@ -827,17 +1070,100 @@ impl Broker {
             return;
         }
         let mut kept = BTreeMap::new();
+        let mut kept_modes = BTreeMap::new();
         let mut dropped = std::collections::BTreeSet::new();
-        for item in snapshot {
+        let mut seen_keys = std::collections::BTreeSet::new();
+        let mut known_ids = BTreeMap::new();
+        let mut prev_fingerprints = BTreeMap::new();
+        for item in &snapshot.targets {
+            let key = access::target_key(&item.vault_id, &item.profile_id);
+            known_ids.insert(key.clone(), item.tid.clone());
+            prev_fingerprints.insert(key, item.fingerprint.clone());
+        }
+        let mut active_vault_scopes = Vec::new();
+        let mut active_vault_profiles = Vec::new();
+        let mut scope_modes = BTreeMap::new();
+        for scope in &snapshot.vault_scopes {
+            let Ok(current_fp) = self.executor.vault_trust_fingerprint(&scope.vault_id) else {
+                continue;
+            };
+            if !access::vault_trust_matches(
+                snapshot.vault_trust_fingerprints.get(&scope.vault_id),
+                &current_fp,
+            ) {
+                continue;
+            }
+            let Ok(profile_ids) = self.executor.list_vault_targets(&scope.vault_id) else {
+                continue;
+            };
+            if let Some(mode) = scope.approval_mode {
+                scope_modes.insert(scope.vault_id.clone(), mode);
+            }
+            active_vault_scopes.push(scope.clone());
+            active_vault_profiles.push((scope.clone(), profile_ids));
+        }
+        for item in &snapshot.targets {
+            if !item.explicit {
+                continue;
+            }
+            let key = access::target_key(&item.vault_id, &item.profile_id);
             match self.executor.resolve(&item.vault_id, &item.profile_id) {
                 Ok(target)
                     if target.revision == revision && target.fingerprint == item.fingerprint =>
                 {
-                    kept.insert(item.tid, target);
+                    let effective = snapshot
+                        .explicit_approval_modes
+                        .get(&key)
+                        .copied()
+                        .or_else(|| scope_modes.get(&item.vault_id).copied());
+                    if let Some(mode) = effective {
+                        kept_modes.insert(item.tid.clone(), mode);
+                    }
+                    seen_keys.insert(key);
+                    kept.insert(item.tid.clone(), target);
                 }
                 _ => {
-                    dropped.insert(item.tid);
+                    // Block `expand_vault_scope` from silently re-admitting an
+                    // invalidated explicit target until the user re-approves it.
+                    seen_keys.insert(key);
+                    dropped.insert(item.tid.clone());
                 }
+            }
+        }
+        for (scope, profile_ids) in &active_vault_profiles {
+            self.expand_vault_scope(
+                scope,
+                profile_ids,
+                revision,
+                &known_ids,
+                Some(&prev_fingerprints),
+                &snapshot.explicit_approval_modes,
+                &mut seen_keys,
+                &mut kept,
+                &mut kept_modes,
+            );
+        }
+        // Any previously-live non-explicit target that disappeared or changed security
+        // fingerprint must drop its live sessions/runs.
+        for item in &snapshot.targets {
+            if item.explicit {
+                continue;
+            }
+            let key = access::target_key(&item.vault_id, &item.profile_id);
+            let still_same = kept.get(&item.tid).is_some_and(|t| {
+                prev_fingerprints
+                    .get(&key)
+                    .is_some_and(|fp| !fp.is_empty() && *fp == t.fingerprint)
+            });
+            if !still_same {
+                dropped.insert(item.tid.clone());
+            }
+        }
+        let mut updated_target_ids = BTreeMap::new();
+        for (tid, target) in &kept {
+            let key = access::target_key(&target.info.vault_id, &target.info.profile_id);
+            if known_ids.get(&key) != Some(tid) {
+                updated_target_ids.insert(key, tid.clone());
             }
         }
         let _admission = self
@@ -847,7 +1173,7 @@ impl Broker {
         if self.executor.revision().ok() != Some(revision) {
             return;
         }
-        if kept.is_empty() {
+        if kept.is_empty() && active_vault_scopes.is_empty() {
             let matches = lock(&self.state)
                 .grants
                 .get(owner)
@@ -857,6 +1183,17 @@ impl Broker {
                 self.revoke_inner(Some(owner));
             }
             return;
+        }
+        if !updated_target_ids.is_empty() {
+            self.persist_reconciled_target_ids(owner, &snapshot.consent_sig, &updated_target_ids);
+        }
+        let mut target_vault_trust = snapshot.vault_trust_fingerprints.clone();
+        for target in kept.values() {
+            if !target_vault_trust.contains_key(&target.info.vault_id) {
+                if let Ok(fp) = self.executor.vault_trust_fingerprint(&target.info.vault_id) {
+                    target_vault_trust.insert(target.info.vault_id.clone(), fp);
+                }
+            }
         }
         let mut close = Vec::new();
         let mut state = lock(&self.state);
@@ -870,6 +1207,9 @@ impl Broker {
         if let Some(grant) = state.grants.get_mut(owner) {
             grant.revision = revision;
             grant.targets = kept;
+            grant.target_approval_modes = kept_modes;
+            grant.vault_scopes = active_vault_scopes;
+            grant.target_vault_trust = target_vault_trust;
         }
         if !dropped.is_empty() {
             self.revocation_epoch.fetch_add(1, Ordering::SeqCst);
@@ -1057,7 +1397,7 @@ impl Broker {
                     return Err(ToolError::TargetUnavailable);
                 }
                 Ok(
-                    json!({"targets":grant.targets.iter().map(|(id,t)| json!({"target_id":id,"alias":t.info.label,"available":true,"vault":t.info.vault,"groups":t.info.groups,"tags":t.info.tags})).collect::<Vec<_>>()}),
+                    json!({"targets":grant.targets.iter().map(|(id,t)| json!({"target_id":id,"alias":t.info.label,"available":true,"approval_mode":grant.approval_mode_for(id),"vault":t.info.vault,"groups":t.info.groups,"tags":t.info.tags})).collect::<Vec<_>>()}),
                 )
             }
             ToolRequest::ListSessions(r) => {
@@ -1103,10 +1443,15 @@ impl Broker {
                     access_guard: Some(access::live_access_guard(
                         &owner,
                         &target,
-                        grant.approval_mode,
+                        grant.approval_mode_for(&r.target_id),
                         grant.max_timeout_ms,
                         grant.limits,
                         grant.expires_unix,
+                        grant
+                            .target_vault_trust
+                            .get(&target.info.vault_id)
+                            .or_else(|| grant.vault_trust_fingerprints.get(&target.info.vault_id))
+                            .cloned(),
                     )),
                     shared_deadline: Some(grant.shared_deadline.clone()),
                 };
@@ -1286,7 +1631,7 @@ impl Broker {
                 {
                     return Err(ToolError::Busy);
                 }
-                let approval_mode = grant.approval_mode;
+                let approval_mode = grant.approval_mode_for(&target_id);
                 if approval_mode == ApprovalMode::Manual
                     && !self.manual_approval.load(Ordering::SeqCst)
                 {
@@ -1429,6 +1774,8 @@ impl Broker {
                 "integration_id": owner,
                 "label": g.label,
                 "approval_mode": g.approval_mode,
+                "target_approval_modes": &g.explicit_approval_modes,
+                "vault_scopes": g.vault_scopes,
                 "max_timeout_ms": g.max_timeout_ms,
                 "limits": g.limits,
                 "remaining_seconds": g.expires_unix.map(|until| until.saturating_sub(access::now_unix())),
@@ -1612,17 +1959,25 @@ impl Broker {
     }
 
     /// Native-only shortcut: approves the reviewed command and switches the
-    /// integration's grant to `Trusted` so subsequent commands run without prompts.
+    /// integration's grant (or this host's override when per-host policies are
+    /// configured) to `Trusted` so subsequent commands run without prompts.
     pub fn trust_and_approve(self: &Arc<Self>, run_id: &str) -> Result<()> {
-        let (owner, epoch) = {
+        let (owner, epoch, target_id, target_key_opt) = {
             let state = lock(&self.state);
             let run = state.runs.get(run_id).ok_or(ToolError::ApprovalExpired)?;
-            let out = (run.owner.clone(), run.epoch.clone());
+            let owner = run.owner.clone();
+            let epoch = run.epoch.clone();
+            let target_id = run.target.clone();
+            let key = state
+                .grants
+                .get(&owner)
+                .and_then(|g| g.targets.get(&target_id))
+                .map(|t| access::target_key(&t.info.vault_id, &t.info.profile_id));
             drop(state);
-            out
+            (owner, epoch, target_id, key)
         };
         self.approve(run_id, true)?;
-        self.promote_to_trusted(&owner, &epoch)?;
+        self.promote_to_trusted(&owner, &epoch, Some(&target_id), target_key_opt.as_deref())?;
         log::info!("MCP grant promoted to trusted via approval: integration={owner}");
         Ok(())
     }
@@ -1666,7 +2021,9 @@ impl Broker {
             .get(&run.owner)
             .filter(|g| g.epoch == run.epoch && g.until.is_none_or(|until| Instant::now() < until))
             .ok_or(ToolError::GrantExpired)?;
-        if mode == ApprovalMode::Trusted && grant.approval_mode != ApprovalMode::Trusted {
+        if mode == ApprovalMode::Trusted
+            && grant.approval_mode_for(&run.target) != ApprovalMode::Trusted
+        {
             return Err(ToolError::ApprovalDenied);
         }
         let target = grant
@@ -1683,10 +2040,14 @@ impl Broker {
             access_guard: Some(access::live_access_guard(
                 &run.owner,
                 &target,
-                grant.approval_mode,
+                grant.approval_mode_for(&run.target),
                 grant.max_timeout_ms,
                 grant.limits,
                 grant.expires_unix,
+                grant
+                    .vault_trust_fingerprints
+                    .get(&target.info.vault_id)
+                    .cloned(),
             )),
             shared_deadline: None,
         };

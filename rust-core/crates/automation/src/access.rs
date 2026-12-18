@@ -38,6 +38,15 @@ pub struct SavedAccess {
     /// consent to a whole-database fingerprint.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     target_fingerprints: BTreeMap<String, Vec<u8>>,
+    /// Optional per-target approval mode overrides keyed by `(vault_id, profile_id)`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    target_approval_modes: BTreeMap<String, ApprovalMode>,
+    /// Optional dynamic vault-level scopes ("all hosts in vault X").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    vault_scopes: Vec<VaultScope>,
+    /// Vault trust fingerprints for `vault_scopes`, keyed by `vault_id`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    vault_trust_fingerprints: BTreeMap<String, Vec<u8>>,
 }
 
 impl SavedAccess {
@@ -55,9 +64,62 @@ impl SavedAccess {
             self.limits,
             self.expires_unix,
             &self.target_fingerprints,
+            &self.target_approval_modes,
+            &self.vault_scopes,
+            &self.vault_trust_fingerprints,
         ))
         .unwrap_or_default()
     }
+}
+
+pub(super) fn vault_trust_matches(expected: Option<&Vec<u8>>, actual: &[u8]) -> bool {
+    match expected {
+        Some(fp) if fp.is_empty() && actual.is_empty() => true,
+        Some(fp) => !fp.is_empty() && *fp == actual,
+        None => false,
+    }
+}
+
+fn collect_invalidated_targets(executor: &dyn Executor, consent: &SavedAccess) -> Vec<Value> {
+    if consent.target_fingerprints.is_empty() && consent.vault_scopes.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for info in &consent.targets {
+        let key = target_key(&info.vault_id, &info.profile_id);
+        let expected = consent.target_fingerprints.get(&key);
+        if let Some(reason) = target_invalidation(executor, info, expected) {
+            out.push(json!({
+                "vault_id": info.vault_id,
+                "profile_id": info.profile_id,
+                "label": info.label,
+                "host": info.host,
+                "port": info.port,
+                "user": info.user,
+                "reason": reason,
+            }));
+        }
+    }
+    out
+}
+
+fn collect_invalidated_vaults(executor: &dyn Executor, consent: &SavedAccess) -> Vec<Value> {
+    let mut out = Vec::new();
+    for scope in &consent.vault_scopes {
+        let ok = executor
+            .vault_trust_fingerprint(&scope.vault_id)
+            .ok()
+            .is_some_and(|fp| {
+                vault_trust_matches(consent.vault_trust_fingerprints.get(&scope.vault_id), &fp)
+            });
+        if !ok {
+            out.push(json!({
+                "vault_id": scope.vault_id,
+                "reason": "changed",
+            }));
+        }
+    }
+    out
 }
 
 fn fingerprint_matches(expected: Option<&Vec<u8>>, actual: &[u8]) -> bool {
@@ -86,12 +148,14 @@ pub(super) fn now_unix() -> u64 {
 pub(super) fn live_access_guard(
     owner: &str,
     target: &Target,
-    approval_mode: ApprovalMode,
+    effective_mode: ApprovalMode,
     max_timeout_ms: u32,
     limits: GrantLimits,
     expires_unix: Option<u64>,
+    bound_vault_trust: Option<Vec<u8>>,
 ) -> AccessGuard {
     let owner = owner.to_owned();
+    let vault_id = target.info.vault_id.clone();
     let key = target_key(&target.info.vault_id, &target.info.profile_id);
     let fingerprint = target.fingerprint.clone();
     Arc::new(move |raw: Option<&[u8]>| {
@@ -110,8 +174,15 @@ pub(super) fn live_access_guard(
         {
             return false;
         }
-        let policy_tightened = (approval_mode == ApprovalMode::Trusted
-            && consent.approval_mode == ApprovalMode::Manual)
+        let matching_scope = consent.vault_scopes.iter().find(|s| s.vault_id == vault_id);
+        let consent_mode = consent
+            .target_approval_modes
+            .get(&key)
+            .copied()
+            .or_else(|| matching_scope?.approval_mode)
+            .unwrap_or(consent.approval_mode);
+        let policy_tightened = (effective_mode == ApprovalMode::Trusted
+            && consent_mode == ApprovalMode::Manual)
             || consent.max_timeout_ms < max_timeout_ms
             || consent.limits.max_connections < limits.max_connections
             || consent.limits.max_active_commands < limits.max_active_commands
@@ -126,14 +197,21 @@ pub(super) fn live_access_guard(
         if policy_tightened {
             return false;
         }
-        if !fingerprint.is_empty() {
-            fingerprint_matches(consent.target_fingerprints.get(&key), &fingerprint)
-        } else {
-            consent
-                .targets
-                .iter()
-                .any(|t| target_key(&t.vault_id, &t.profile_id) == key)
+        let is_explicit = consent
+            .targets
+            .iter()
+            .any(|t| target_key(&t.vault_id, &t.profile_id) == key);
+        if is_explicit {
+            return if !fingerprint.is_empty() {
+                fingerprint_matches(consent.target_fingerprints.get(&key), &fingerprint)
+            } else {
+                true
+            };
         }
+        matching_scope.is_some()
+            && bound_vault_trust.as_ref().is_some_and(|bound| {
+                vault_trust_matches(consent.vault_trust_fingerprints.get(&vault_id), bound)
+            })
     })
 }
 
@@ -166,12 +244,16 @@ impl Broker {
         &self,
         owner: &str,
         label: &str,
+        explicit_targets: &[TargetInfo],
         targets: &BTreeMap<String, Target>,
         expires_unix: Option<u64>,
         approval_mode: ApprovalMode,
         max_timeout_ms: u32,
         limits: GrantLimits,
         fingerprint: Vec<u8>,
+        target_approval_modes: BTreeMap<String, ApprovalMode>,
+        vault_scopes: Vec<VaultScope>,
+        vault_trust_fingerprints: BTreeMap<String, Vec<u8>>,
     ) -> Result<Vec<u8>> {
         let mut saved = self.executor.load_access()?;
         saved.retain(|s| s.integration_id != owner);
@@ -180,17 +262,21 @@ impl Broker {
         }
         let mut target_ids = BTreeMap::new();
         let mut target_fingerprints = BTreeMap::new();
+        let explicit_keys: std::collections::BTreeSet<String> = explicit_targets
+            .iter()
+            .map(|t| target_key(&t.vault_id, &t.profile_id))
+            .collect();
         for (tid, target) in targets {
             let key = target_key(&target.info.vault_id, &target.info.profile_id);
             target_ids.insert(key.clone(), tid.clone());
-            if !target.fingerprint.is_empty() {
+            if explicit_keys.contains(&key) && !target.fingerprint.is_empty() {
                 target_fingerprints.insert(key, target.fingerprint.clone());
             }
         }
         let consent = SavedAccess {
             integration_id: owner.into(),
             label: label.into(),
-            targets: targets.values().map(|t| t.info.clone()).collect(),
+            targets: explicit_targets.to_vec(),
             fingerprint,
             expires_unix,
             approval_mode,
@@ -198,6 +284,9 @@ impl Broker {
             limits,
             target_ids,
             target_fingerprints,
+            target_approval_modes,
+            vault_scopes,
+            vault_trust_fingerprints,
         };
         let sig = consent.signature();
         saved.push(consent);
@@ -276,35 +365,81 @@ impl Broker {
     }
 
     /// Native promotion: switches an existing active grant and its saved
-    /// consent from `Manual` to `Trusted` without tearing down live sessions.
-    pub(super) fn promote_to_trusted(&self, owner: &str, expected_epoch: &str) -> Result<()> {
+    /// consent to `Trusted` without tearing down live sessions. When the
+    /// integration uses per-host or per-vault overrides, only the reviewed
+    /// target is promoted so other hosts keep their configured policy.
+    pub(super) fn promote_to_trusted(
+        &self,
+        owner: &str,
+        expected_epoch: &str,
+        target_id: Option<&str>,
+        target_key_opt: Option<&str>,
+    ) -> Result<()> {
         let _admission = self
             .admission
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let still_live = lock(&self.state).grants.get(owner).is_some_and(|g| {
-            g.epoch == expected_epoch && g.until.is_none_or(|until| Instant::now() < until)
-        });
-        if !still_live {
-            return Err(ToolError::GrantExpired);
-        }
+        let live_has_overrides = {
+            let state = lock(&self.state);
+            let Some(grant) = state.grants.get(owner) else {
+                return Err(ToolError::GrantExpired);
+            };
+            if grant.epoch != expected_epoch
+                || grant.until.is_some_and(|until| Instant::now() >= until)
+            {
+                return Err(ToolError::GrantExpired);
+            }
+            let has = !grant.explicit_approval_modes.is_empty()
+                || grant.vault_scopes.iter().any(|s| s.approval_mode.is_some());
+            drop(state);
+            has
+        };
         let mut saved = self.executor.load_access()?;
         let mut new_sig = None;
+        let mut consent_has_overrides = None;
         for consent in &mut saved {
             if consent.integration_id == owner {
-                consent.approval_mode = ApprovalMode::Trusted;
+                let has_overrides = !consent.target_approval_modes.is_empty()
+                    || consent
+                        .vault_scopes
+                        .iter()
+                        .any(|s| s.approval_mode.is_some());
+                consent_has_overrides = Some(has_overrides);
+                if has_overrides {
+                    if let Some(key) = target_key_opt {
+                        consent
+                            .target_approval_modes
+                            .insert(key.to_owned(), ApprovalMode::Trusted);
+                    }
+                } else {
+                    consent.approval_mode = ApprovalMode::Trusted;
+                }
                 new_sig = Some(consent.signature());
             }
         }
         if new_sig.is_some() {
             self.executor.save_access(&saved)?;
         }
+        let promote_single_target = consent_has_overrides.unwrap_or(live_has_overrides);
         let mut state = lock(&self.state);
         if let Some(grant) = state.grants.get_mut(owner) {
             if grant.epoch != expected_epoch {
                 return Err(ToolError::GrantExpired);
             }
-            grant.approval_mode = ApprovalMode::Trusted;
+            if promote_single_target {
+                if let Some(tid) = target_id {
+                    grant
+                        .target_approval_modes
+                        .insert(tid.to_owned(), ApprovalMode::Trusted);
+                }
+                if let Some(key) = target_key_opt {
+                    grant
+                        .explicit_approval_modes
+                        .insert(key.to_owned(), ApprovalMode::Trusted);
+                }
+            } else {
+                grant.approval_mode = ApprovalMode::Trusted;
+            }
             if let Some(sig) = new_sig {
                 grant.consent_sig = sig;
             }
@@ -352,6 +487,10 @@ impl Broker {
         self.recorded.load(Ordering::SeqCst)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "sequentially restores explicit per-target grants and dynamic vault scopes under one revision fence"
+    )]
     pub(super) fn restore_access(&self) {
         if self.suspended.load(Ordering::SeqCst) {
             return;
@@ -384,8 +523,9 @@ impl Broker {
             if consent
                 .expires_unix
                 .is_some_and(|until| until <= now_unix())
-                || consent.targets.is_empty()
+                || (consent.targets.is_empty() && consent.vault_scopes.is_empty())
                 || consent.targets.len() > 64
+                || consent.vault_scopes.len() > 16
                 || !(1..=86_400_000).contains(&consent.max_timeout_ms)
             {
                 continue;
@@ -403,11 +543,41 @@ impl Broker {
             {
                 continue;
             }
-            let per_target = !consent.target_fingerprints.is_empty();
+            let per_target =
+                !consent.target_fingerprints.is_empty() || !consent.vault_scopes.is_empty();
             if !per_target && consent.fingerprint != fingerprint {
                 continue;
             }
+            // Validate active vault scopes first so explicit targets inside a
+            // scoped vault inherit the vault scope's approval_mode precedence.
+            let mut active_vault_scopes = Vec::new();
+            let mut active_vault_fps = BTreeMap::new();
+            let mut active_vault_profiles = Vec::new();
+            let mut scope_modes = BTreeMap::new();
+            for scope in &consent.vault_scopes {
+                let Ok(current_fp) = self.executor.vault_trust_fingerprint(&scope.vault_id) else {
+                    continue;
+                };
+                if !vault_trust_matches(
+                    consent.vault_trust_fingerprints.get(&scope.vault_id),
+                    &current_fp,
+                ) {
+                    continue;
+                }
+                let Ok(profile_ids) = self.executor.list_vault_targets(&scope.vault_id) else {
+                    continue;
+                };
+                if let Some(mode) = scope.approval_mode {
+                    scope_modes.insert(scope.vault_id.clone(), mode);
+                }
+                active_vault_scopes.push(scope.clone());
+                active_vault_fps.insert(scope.vault_id.clone(), current_fp);
+                active_vault_profiles.push((scope.clone(), profile_ids));
+            }
             let mut targets = BTreeMap::new();
+            let mut target_approval_modes = BTreeMap::new();
+            let mut explicit_target_keys = std::collections::BTreeSet::new();
+            let mut seen_keys = std::collections::BTreeSet::new();
             for info in &consent.targets {
                 let key = target_key(&info.vault_id, &info.profile_id);
                 let tid = consent.target_ids.get(&key).cloned().unwrap_or_else(id);
@@ -424,17 +594,48 @@ impl Broker {
                                 &target.fingerprint,
                             ) =>
                     {
+                        let effective = consent
+                            .target_approval_modes
+                            .get(&key)
+                            .copied()
+                            .or_else(|| scope_modes.get(&info.vault_id).copied());
+                        if let Some(mode) = effective {
+                            target_approval_modes.insert(tid.clone(), mode);
+                        }
+                        explicit_target_keys.insert(key.clone());
+                        seen_keys.insert(key);
                         targets.insert(tid, target);
                     }
-                    Some(_) => {}
+                    Some(_) => {
+                        // Record invalidated explicit targets in `seen_keys` so a
+                        // vault scope cannot silently re-admit them without review.
+                        seen_keys.insert(key);
+                    }
                     None if !per_target => {
                         targets.clear();
                         break;
                     }
-                    None => {}
+                    None => {
+                        seen_keys.insert(key);
+                    }
                 }
             }
-            if targets.is_empty() || (!per_target && targets.len() != consent.targets.len()) {
+            for (scope, profile_ids) in &active_vault_profiles {
+                self.expand_vault_scope(
+                    scope,
+                    profile_ids,
+                    revision,
+                    &consent.target_ids,
+                    None,
+                    &consent.target_approval_modes,
+                    &mut seen_keys,
+                    &mut targets,
+                    &mut target_approval_modes,
+                );
+            }
+            if (targets.is_empty() && active_vault_scopes.is_empty())
+                || (!per_target && targets.len() != consent.targets.len())
+            {
                 continue;
             }
             // Do not revive an expiry crossed while resolving targets.
@@ -446,11 +647,25 @@ impl Broker {
                 None => None,
             };
             let consent_sig = consent.signature();
+            let mut target_vault_trust = active_vault_fps.clone();
+            for target in targets.values() {
+                if !target_vault_trust.contains_key(&target.info.vault_id) {
+                    if let Ok(fp) = self.executor.vault_trust_fingerprint(&target.info.vault_id) {
+                        target_vault_trust.insert(target.info.vault_id.clone(), fp);
+                    }
+                }
+            }
             grants.push((
                 consent.integration_id,
                 Grant {
                     max_timeout_ms: consent.max_timeout_ms,
                     approval_mode: consent.approval_mode,
+                    target_approval_modes,
+                    vault_scopes: active_vault_scopes,
+                    vault_trust_fingerprints: active_vault_fps,
+                    target_vault_trust,
+                    explicit_target_keys,
+                    explicit_approval_modes: consent.target_approval_modes,
                     limits: consent.limits,
                     slots: Limiter::new(consent.limits.max_connections),
                     epoch: id(),
@@ -484,10 +699,10 @@ impl Broker {
         let suspended = self.suspended.load(Ordering::SeqCst);
         let unlocked_rev = self.executor.revision().ok();
         let global_fp = self.executor.access_fingerprint().ok();
-        let active_counts: BTreeMap<String, usize> = lock(&self.state)
+        let active_summary: BTreeMap<String, (usize, usize)> = lock(&self.state)
             .grants
             .iter()
-            .map(|(k, g)| (k.clone(), g.targets.len()))
+            .map(|(k, g)| (k.clone(), (g.targets.len(), g.vault_scopes.len())))
             .collect();
         let current_now = now_unix();
 
@@ -495,31 +710,29 @@ impl Broker {
             .into_iter()
             .map(|s| {
                 let expired = s.expires_unix.is_some_and(|until| until <= current_now);
-                let active_count = active_counts.get(&s.integration_id).copied().unwrap_or(0);
+                let (active_count, active_vault_count) = active_summary
+                    .get(&s.integration_id)
+                    .copied()
+                    .unwrap_or((0, 0));
+                let has_active_grant = active_summary.contains_key(&s.integration_id);
                 let active_check = unlocked_rev.is_some() && !suspended;
-                let mut invalidated_targets = Vec::new();
-                if active_check && !s.target_fingerprints.is_empty() {
-                    for info in &s.targets {
-                        let key = target_key(&info.vault_id, &info.profile_id);
-                        let expected = s.target_fingerprints.get(&key);
-                        if let Some(reason) =
-                            target_invalidation(self.executor.as_ref(), info, expected)
-                        {
-                            invalidated_targets.push(json!({
-                                "vault_id": info.vault_id,
-                                "profile_id": info.profile_id,
-                                "label": info.label,
-                                "host": info.host,
-                                "port": info.port,
-                                "user": info.user,
-                                "reason": reason,
-                            }));
-                        }
-                    }
-                }
-                let status = if active_count == 0 {
+                let invalidated_targets = if active_check {
+                    collect_invalidated_targets(self.executor.as_ref(), &s)
+                } else {
+                    Vec::new()
+                };
+                let invalidated_vaults = if active_check {
+                    collect_invalidated_vaults(self.executor.as_ref(), &s)
+                } else {
+                    Vec::new()
+                };
+                let status = if !has_active_grant {
                     "inactive"
-                } else if active_count < s.targets.len() {
+                } else if !invalidated_targets.is_empty()
+                    || !invalidated_vaults.is_empty()
+                    || active_vault_count < s.vault_scopes.len()
+                    || (s.vault_scopes.is_empty() && active_count < s.targets.len())
+                {
                     "partial"
                 } else {
                     "active"
@@ -529,12 +742,13 @@ impl Broker {
                     .any(|t| t.get("reason").and_then(Value::as_str) == Some("changed"));
                 let legacy_changed = active_check
                     && s.target_fingerprints.is_empty()
+                    && s.vault_scopes.is_empty()
                     && global_fp.as_ref().is_some_and(|fp| *fp != s.fingerprint);
                 let inactive_reason: Option<&'static str> = if status == "active" {
                     None
                 } else if suspended || unlocked_rev.is_none() {
                     Some("locked")
-                } else if has_changed_target || legacy_changed {
+                } else if has_changed_target || !invalidated_vaults.is_empty() || legacy_changed {
                     Some("targets_changed")
                 } else if expired {
                     Some("expired")
@@ -548,13 +762,100 @@ impl Broker {
                     "targets": s.targets,
                     "remaining_seconds": s.expires_unix.map(|until| until.saturating_sub(current_now)),
                     "approval_mode": s.approval_mode,
+                    "target_approval_modes": s.target_approval_modes,
+                    "vault_scopes": s.vault_scopes,
                     "max_timeout_ms": s.max_timeout_ms,
                     "limits": s.limits,
                     "status": status,
                     "inactive_reason": inactive_reason,
                     "invalidated_targets": invalidated_targets,
+                    "invalidated_vaults": invalidated_vaults,
                 })
             })
             .collect::<Vec<_>>())
+    }
+
+    pub(super) fn persist_reconciled_target_ids(
+        &self,
+        owner: &str,
+        expected_sig: &[u8],
+        updated_ids: &BTreeMap<String, String>,
+    ) {
+        if updated_ids.is_empty() {
+            return;
+        }
+        let Ok(mut saved) = self.executor.load_access() else {
+            return;
+        };
+        let mut changed = false;
+        for consent in &mut saved {
+            if consent.integration_id == owner && consent.signature() == expected_sig {
+                for (key, tid) in updated_ids {
+                    if consent.target_ids.get(key) != Some(tid) {
+                        consent.target_ids.insert(key.clone(), tid.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            if let Err(e) = self.executor.save_access(&saved) {
+                log::warn!(
+                    "mcp: persisting reconciled target_ids failed: {}",
+                    e.message()
+                );
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared vault-scope expansion helper used by grant_configured, restore_access, and reconcile_revision"
+    )]
+    pub(super) fn expand_vault_scope(
+        &self,
+        scope: &VaultScope,
+        profile_ids: &[String],
+        revision: [u64; 2],
+        known_ids: &BTreeMap<String, String>,
+        prev_fingerprints: Option<&BTreeMap<String, Vec<u8>>>,
+        explicit_modes: &BTreeMap<String, ApprovalMode>,
+        seen_keys: &mut std::collections::BTreeSet<String>,
+        targets: &mut BTreeMap<String, Target>,
+        target_approval_modes: &mut BTreeMap<String, ApprovalMode>,
+    ) {
+        for profile_id in profile_ids {
+            if targets.len() >= 64 {
+                break;
+            }
+            let key = target_key(&scope.vault_id, profile_id);
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            let Ok(target) = self.executor.resolve(&scope.vault_id, profile_id) else {
+                continue;
+            };
+            if target.revision != revision {
+                continue;
+            }
+            // If an existing host in a dynamic vault scope changed its security
+            // fingerprint (IP/user/key/proxy/known_hosts), mint a fresh target_id
+            // so cached agent references fail closed instead of executing on the
+            // re-pointed host silently.
+            let reuse_id = prev_fingerprints.is_none_or(|fps| match fps.get(&key) {
+                Some(prev) => !prev.is_empty() && *prev == target.fingerprint,
+                None => true,
+            });
+            let tid = if reuse_id {
+                known_ids.get(&key).cloned().unwrap_or_else(id)
+            } else {
+                id()
+            };
+            let effective = explicit_modes.get(&key).copied().or(scope.approval_mode);
+            if let Some(mode) = effective {
+                target_approval_modes.insert(tid.clone(), mode);
+            }
+            targets.insert(tid, target);
+        }
     }
 }

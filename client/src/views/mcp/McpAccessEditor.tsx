@@ -2,7 +2,14 @@ import { useId, useMemo, useState } from "react";
 import { Btn, Field, Icon, Input } from "@/components/primitives";
 import { useTranslation } from "@/i18n";
 import { useApp } from "@/store/app";
-import { DEFAULT_GRANT_LIMITS, type McpApprovalMode, type McpGrantLimits, type McpSelection, type McpTarget } from "@/bridge/mcp";
+import {
+  DEFAULT_GRANT_LIMITS,
+  type McpApprovalMode,
+  type McpGrantLimits,
+  type McpSelection,
+  type McpTarget,
+  type McpVaultScope,
+} from "@/bridge/mcp";
 
 import { McpCommandLimit } from "./McpCommandLimit";
 import { McpDurationPicker } from "./McpDurationPicker";
@@ -17,6 +24,8 @@ export function McpAccessEditor({
   initial,
   initialSeconds,
   initialApprovalMode,
+  initialTargetApprovalModes,
+  initialVaultScopes,
   initialMaxTimeoutMs = 600000,
   initialLimits = DEFAULT_GRANT_LIMITS,
   busy,
@@ -27,23 +36,40 @@ export function McpAccessEditor({
   initial: McpTarget[];
   initialSeconds: number | null;
   initialApprovalMode: McpApprovalMode;
+  initialTargetApprovalModes?: Record<string, McpApprovalMode>;
+  initialVaultScopes?: McpVaultScope[];
   initialMaxTimeoutMs?: number;
   initialLimits?: McpGrantLimits;
   busy: boolean;
-  onSave: (targets: McpTarget[], seconds: number | null, approvalMode: McpApprovalMode, maxTimeoutMs: number, limits: McpGrantLimits) => void;
+  onSave: (
+    targets: McpTarget[],
+    seconds: number | null,
+    approvalMode: McpApprovalMode,
+    maxTimeoutMs: number,
+    limits: McpGrantLimits,
+    targetApprovalModes: Record<string, McpApprovalMode>,
+    vaultScopes: McpVaultScope[],
+  ) => void;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
   const id = useId();
   const activeVaultId = useApp((s) => s.vaultId);
   const [vault, setVault] = useState(() => {
-    const firstInitial = initial[0]?.vault_id;
+    const firstInitial = initial[0]?.vault_id ?? initialVaultScopes?.[0]?.vault_id;
     if (firstInitial && selection.vaults.some((v) => v.id === firstInitial)) return firstInitial;
     if (activeVaultId && selection.vaults.some((v) => v.id === activeVaultId)) return activeVaultId;
     return selection.vaults[0]?.id ?? "";
   });
   const [selected, setSelected] = useState(
     () => new Set(initial.map(targetKey)),
+  );
+  const [vaultScopes, setVaultScopes] = useState<McpVaultScope[]>(() => {
+    const validVaults = new Set(selection.vaults.map((v) => v.id));
+    return (initialVaultScopes ?? []).filter((s) => validVaults.has(s.vault_id));
+  });
+  const [targetModes, setTargetModes] = useState<Record<string, McpApprovalMode>>(
+    () => ({ ...(initialTargetApprovalModes ?? {}) }),
   );
   const [search, setSearch] = useState("");
   const [approvalMode, setApprovalMode] = useState(initialApprovalMode);
@@ -55,9 +81,29 @@ export function McpAccessEditor({
     initialDuration(initialSeconds),
   );
   const seconds = durationSeconds(duration);
-  const chosen = selection.targets.filter((target) =>
-    selected.has(targetKey(target)),
+  const scopedVaultIds = useMemo(
+    () => new Set(vaultScopes.map((s) => s.vault_id)),
+    [vaultScopes],
   );
+  // Explicit targets are only hosts outside dynamically scoped vaults; per-host
+  // approval overrides inside scoped vaults travel in `targetApprovalModes`.
+  const explicitChosen = useMemo(
+    () =>
+      selection.targets.filter(
+        (target) =>
+          !scopedVaultIds.has(target.vault_id) && selected.has(targetKey(target)),
+      ),
+    [selection.targets, scopedVaultIds, selected],
+  );
+  const effectiveChosen = useMemo(
+    () =>
+      selection.targets.filter(
+        (target) =>
+          scopedVaultIds.has(target.vault_id) || selected.has(targetKey(target)),
+      ),
+    [selection.targets, scopedVaultIds, selected],
+  );
+  const currentVaultScope = vaultScopes.find((s) => s.vault_id === vault);
   const vaultTargets = useMemo(
     () => selection.targets.filter((target) => target.vault_id === vault),
     [selection.targets, vault],
@@ -105,22 +151,63 @@ export function McpAccessEditor({
       }
       return next;
     });
+  const toggleVaultScope = (vaultId: string, enabled: boolean) => {
+    setVaultScopes((prev) =>
+      enabled
+        ? [...prev.filter((s) => s.vault_id !== vaultId), { vault_id: vaultId }]
+        : prev.filter((s) => s.vault_id !== vaultId),
+    );
+  };
+  const setVaultScopeMode = (vaultId: string, mode: McpApprovalMode | null) => {
+    setVaultScopes((prev) =>
+      prev.map((s) =>
+        s.vault_id === vaultId ? { ...s, approval_mode: mode ?? undefined } : s,
+      ),
+    );
+  };
+  const setHostMode = (key: string, mode: McpApprovalMode | "default") => {
+    setTargetModes((prev) => {
+      const next = { ...prev };
+      if (mode === "default") delete next[key];
+      else next[key] = mode;
+      return next;
+    });
+  };
   const allChecked =
     visible.length > 0 &&
     visible.every((target) => selected.has(targetKey(target)));
+  const hasAnyTrusted =
+    approvalMode === "trusted" ||
+    vaultScopes.some((s) => s.approval_mode === "trusted") ||
+    effectiveChosen.some((tgt) => targetModes[targetKey(tgt)] === "trusted");
+  const canSave =
+    !busy &&
+    validLimit &&
+    (explicitChosen.length > 0 || vaultScopes.length > 0) &&
+    vaultScopes.length <= 16 &&
+    effectiveChosen.length <= 64 &&
+    seconds !== undefined;
   return (
     <form
       className="mcp-access-editor"
       onSubmit={(e) => {
         e.preventDefault();
-        if (
-          !busy &&
-          validLimit &&
-          chosen.length > 0 &&
-          chosen.length <= 64 &&
-          seconds !== undefined
-        )
-          onSave(chosen, seconds, approvalMode, maxTimeoutMs, limits);
+        if (!canSave) return;
+        const cleanedModes: Record<string, McpApprovalMode> = {};
+        for (const target of effectiveChosen) {
+          const key = targetKey(target);
+          const mode = targetModes[key];
+          if (mode) cleanedModes[key] = mode;
+        }
+        onSave(
+          explicitChosen,
+          seconds,
+          approvalMode,
+          maxTimeoutMs,
+          limits,
+          cleanedModes,
+          vaultScopes,
+        );
       }}
     >
       <fieldset disabled={busy}>
@@ -132,7 +219,8 @@ export function McpAccessEditor({
                 const count = selection.targets.filter(
                   (target) => target.vault_id === v.id,
                 ).length;
-                const selectedCount = chosen.filter(
+                const isScoped = scopedVaultIds.has(v.id);
+                const selectedCount = effectiveChosen.filter(
                   (target) => target.vault_id === v.id,
                 ).length;
                 return (
@@ -152,9 +240,13 @@ export function McpAccessEditor({
                       <Icon name="layers" size={18} />
                       <span className="mcp-vault-name">
                         <strong>{v.name}</strong>
-                        <small>{t("count.hosts", { count })}</small>
+                        <small>
+                          {isScoped
+                            ? t("mcp.vaultScopeBadge")
+                            : t("count.hosts", { count })}
+                        </small>
                       </span>
-                      {!!selectedCount && (
+                      {(isScoped || !!selectedCount) && (
                         <span
                           className="mcp-vault-count"
                           aria-label={t("mcp.selectedHosts", {
@@ -162,7 +254,7 @@ export function McpAccessEditor({
                           })}
                         >
                           <Icon name="check" size={12} />
-                          {selectedCount}
+                          {isScoped ? t("mcp.allShort") : selectedCount}
                         </span>
                       )}
                     </span>
@@ -174,6 +266,38 @@ export function McpAccessEditor({
           </fieldset>
           {vault ? (
             <div className="mcp-host-picker">
+              <div className="mcp-vault-scope-box">
+                <label className="mcp-check">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(currentVaultScope)}
+                    disabled={!currentVaultScope && vaultScopes.length >= 16}
+                    onChange={(e) => toggleVaultScope(vault, e.target.checked)}
+                  />
+                  <span>
+                    <strong>{t("mcp.vaultScopeToggle")}</strong>
+                    <small>{t("mcp.vaultScopeHint")}</small>
+                  </span>
+                </label>
+                {currentVaultScope && (
+                  <select
+                    className="mcp-mode-select"
+                    aria-label={t("mcp.vaultScopeMode")}
+                    value={currentVaultScope.approval_mode ?? "default"}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setVaultScopeMode(
+                        vault,
+                        val === "default" ? null : (val as McpApprovalMode),
+                      );
+                    }}
+                  >
+                    <option value="default">{t("mcp.modeShort.default")}</option>
+                    <option value="manual">{t("mcp.modeShort.manual")}</option>
+                    <option value="trusted">{t("mcp.modeShort.trusted")}</option>
+                  </select>
+                )}
+              </div>
               <Field label={t("mcp.searchHosts")}>
                 <Input
                   icon="search"
@@ -185,7 +309,7 @@ export function McpAccessEditor({
                   placeholder={t("mcp.searchPlaceholder")}
                 />
               </Field>
-              {(groupBuckets.length > 0 || tagBuckets.length > 0) && (
+              {!currentVaultScope && (groupBuckets.length > 0 || tagBuckets.length > 0) && (
                 <div className="mcp-quick-chips" role="group" aria-label={t("mcp.quickSelect")}>
                   {groupBuckets.map(([name, targets]) => {
                     const active = targets.every((tgt) => selected.has(targetKey(tgt)));
@@ -220,7 +344,7 @@ export function McpAccessEditor({
                   })}
                 </div>
               )}
-              {!!visible.length && (
+              {!currentVaultScope && !!visible.length && (
                 <label className="mcp-check mcp-select-all">
                   <input
                     type="checkbox"
@@ -231,21 +355,47 @@ export function McpAccessEditor({
                 </label>
               )}
               <div className="mcp-host-options">
-                {visible.map((target) => (
-                  <label className="mcp-check mcp-host" key={targetKey(target)}>
-                    <input
-                      type="checkbox"
-                      checked={selected.has(targetKey(target))}
-                      onChange={(e) => setChecked([target], e.target.checked)}
-                    />
-                    <span>
-                      <strong>{target.label}</strong>
-                      <small>
-                        {target.user}@{target.host}:{target.port}
-                      </small>
-                    </span>
-                  </label>
-                ))}
+                {visible.map((target) => {
+                  const key = targetKey(target);
+                  const isCovered =
+                    Boolean(currentVaultScope) || selected.has(key);
+                  const override = targetModes[key];
+                  return (
+                    <div className="mcp-host-row" key={key}>
+                      <label className="mcp-check mcp-host">
+                        <input
+                          type="checkbox"
+                          checked={isCovered}
+                          disabled={Boolean(currentVaultScope)}
+                          onChange={(e) => setChecked([target], e.target.checked)}
+                        />
+                        <span>
+                          <strong>{target.label}</strong>
+                          <small>
+                            {target.user}@{target.host}:{target.port}
+                          </small>
+                        </span>
+                      </label>
+                      {isCovered && (
+                        <select
+                          className={`mcp-mode-select${override ? ` mode-${override}` : ""}`}
+                          aria-label={t("mcp.hostPolicyFor", { name: target.label })}
+                          value={override ?? "default"}
+                          onChange={(e) =>
+                            setHostMode(
+                              key,
+                              e.target.value as McpApprovalMode | "default",
+                            )
+                          }
+                        >
+                          <option value="default">{t("mcp.modeShort.default")}</option>
+                          <option value="manual">{t("mcp.modeShort.manual")}</option>
+                          <option value="trusted">{t("mcp.modeShort.trusted")}</option>
+                        </select>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               {!visible.length && (
                 <p className="mcp-hint">
@@ -260,29 +410,33 @@ export function McpAccessEditor({
             </div>
           )}
         </div>
-        {!!chosen.length && (
+        {(!!effectiveChosen.length || !!vaultScopes.length) && (
           <div className="mcp-selection-summary">
             <strong>
               {t("mcp.selectedHosts", {
-                hosts: t("count.hosts", { count: chosen.length }),
+                hosts: t("count.hosts", { count: effectiveChosen.length }),
               })}
             </strong>
             <div>
               {selection.vaults
-                .filter((v) =>
-                  chosen.some((target) => target.vault_id === v.id),
+                .filter(
+                  (v) =>
+                    scopedVaultIds.has(v.id) ||
+                    effectiveChosen.some((target) => target.vault_id === v.id),
                 )
                 .map((v) => (
                   <span key={v.id}>
                     <Icon name="layers" size={14} />
                     {v.name} ·{" "}
-                    {chosen.filter((target) => target.vault_id === v.id).length}
+                    {scopedVaultIds.has(v.id)
+                      ? t("mcp.vaultScopeBadge")
+                      : effectiveChosen.filter((target) => target.vault_id === v.id).length}
                   </span>
                 ))}
             </div>
           </div>
         )}
-        {chosen.length > 64 && (
+        {effectiveChosen.length > 64 && (
           <p className="mcp-error" role="alert">
             {t("mcp.tooManyHosts")}
           </p>
@@ -320,21 +474,12 @@ export function McpAccessEditor({
           </div>
         </details>
         <p className="mcp-lifecycle-hint">{t("mcp.accessLifetime")}</p>
-        <p className={`mcp-disclosure-note${approvalMode === "trusted" ? " trusted" : ""}`}>
-          {t(approvalMode === "trusted" ? "mcp.trustedDisclosure" : "mcp.disclosure")}
+        <p className={`mcp-disclosure-note${hasAnyTrusted ? " trusted" : ""}`}>
+          {t(hasAnyTrusted ? "mcp.trustedDisclosure" : "mcp.disclosure")}
         </p>
         <div className="mcp-actions">
-          <Btn
-            type="submit"
-            disabled={
-              busy ||
-              !validLimit ||
-              !chosen.length ||
-              chosen.length > 64 ||
-              seconds === undefined
-            }
-          >
-            {t(approvalMode === "trusted" ? "mcp.allowTrusted" : "mcp.allow")}
+          <Btn type="submit" disabled={!canSave}>
+            {t(hasAnyTrusted ? "mcp.allowTrusted" : "mcp.allow")}
           </Btn>
           <Btn type="button" variant="ghost" disabled={busy} onClick={onCancel}>
             {t("common.cancel")}

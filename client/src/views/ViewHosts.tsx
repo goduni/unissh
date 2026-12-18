@@ -2849,7 +2849,10 @@ export function ViewHosts() {
             const currentGrant = freshStatus.activity.grants.find(
               (g) => g.integration_id === integration.id,
             );
-            const hasSavedConfig = Boolean(savedAccess && savedAccess.targets.length > 0);
+            const hasSavedConfig = Boolean(
+              savedAccess &&
+                (savedAccess.targets.length > 0 || (savedAccess.vault_scopes?.length ?? 0) > 0),
+            );
             if ((!currentGrant && hasSavedConfig) || savedAccess?.status === "partial") {
               ctx.toast(t("mcp.savedAccessInactive"), "err");
               ctx.go("mcp");
@@ -2857,23 +2860,63 @@ export function ViewHosts() {
             }
             const selection = await mcpApi.mcpTargets();
             const currentTargets = currentGrant?.targets ?? [];
+            const currentScopes = currentGrant?.vault_scopes ?? [];
+            const selfKey = JSON.stringify([vaultId, mh.profileId]);
             const hasHost = currentTargets.some(
               (tgt) => tgt.vault_id === vaultId && tgt.profile_id === mh.profileId,
             );
-            const nextKeys = new Set(
-              currentTargets.map((tgt) => JSON.stringify([tgt.vault_id, tgt.profile_id])),
-            );
-            const selfKey = JSON.stringify([vaultId, mh.profileId]);
-            if (hasHost) nextKeys.delete(selfKey);
-            else nextKeys.add(selfKey);
+            const matchingScope = currentScopes.find((s) => s.vault_id === vaultId);
+            const nextModes: Record<string, mcpApi.McpApprovalMode> = {
+              ...(currentGrant?.target_approval_modes ?? {}),
+            };
+            let nextScopes = [...currentScopes];
+            const nextExplicitKeys = new Set<string>();
+            if (hasHost && matchingScope) {
+              // Removing a host from a dynamically scoped vault unscopes that vault
+              // and converts its remaining hosts into explicit targets while keeping
+              // the vault scope's approval mode override on those hosts.
+              nextScopes = currentScopes.filter((s) => s.vault_id !== vaultId);
+              const remainingScopeVaults = new Set(nextScopes.map((s) => s.vault_id));
+              for (const tgt of currentTargets) {
+                const key = JSON.stringify([tgt.vault_id, tgt.profile_id]);
+                if (key === selfKey) continue;
+                if (!remainingScopeVaults.has(tgt.vault_id)) {
+                  nextExplicitKeys.add(key);
+                  if (
+                    tgt.vault_id === vaultId &&
+                    matchingScope.approval_mode &&
+                    !(key in nextModes)
+                  ) {
+                    nextModes[key] = matchingScope.approval_mode;
+                  }
+                }
+              }
+              delete nextModes[selfKey];
+            } else {
+              const scopeVaults = new Set(nextScopes.map((s) => s.vault_id));
+              for (const tgt of currentTargets) {
+                if (!scopeVaults.has(tgt.vault_id)) {
+                  nextExplicitKeys.add(JSON.stringify([tgt.vault_id, tgt.profile_id]));
+                }
+              }
+              if (hasHost) {
+                nextExplicitKeys.delete(selfKey);
+                delete nextModes[selfKey];
+              } else if (!scopeVaults.has(vaultId)) {
+                nextExplicitKeys.add(selfKey);
+              }
+            }
             const nextTargets = selection.targets.filter((tgt) =>
-              nextKeys.has(JSON.stringify([tgt.vault_id, tgt.profile_id])),
+              nextExplicitKeys.has(JSON.stringify([tgt.vault_id, tgt.profile_id])),
             );
-            if (nextTargets.length > 64) {
+            const scopedCount = selection.targets.filter((tgt) =>
+              nextScopes.some((s) => s.vault_id === tgt.vault_id),
+            ).length;
+            if (nextTargets.length + scopedCount > 64) {
               ctx.toast(t("mcp.tooManyHosts"), "err");
               return;
             }
-            if (!nextTargets.length) {
+            if (!nextTargets.length && !nextScopes.length) {
               await mcpApi.mcpRevoke(integration.id);
               await refreshMcp();
               ctx.toast(t("mcp.hostMenuRevoked", { name: integration.label }), "ok");
@@ -2895,6 +2938,8 @@ export function ViewHosts() {
               currentGrant?.approval_mode ?? "manual",
               currentGrant?.max_timeout_ms ?? 600000,
               currentGrant?.limits ?? mcpApi.DEFAULT_GRANT_LIMITS,
+              nextModes,
+              nextScopes,
             );
             await refreshMcp();
             ctx.toast(

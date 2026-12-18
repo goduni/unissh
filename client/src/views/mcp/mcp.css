@@ -813,3 +813,57 @@
   border-color: var(--mcp-warning, var(--mcp-line));
   color: var(--mcp-text);
 }
+.mcp-vault-scope-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  margin-bottom: 0.875rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--mcp-line);
+  border-radius: 0.5625rem;
+  background: var(--mcp-surface);
+}
+.mcp-vault-scope-box strong,
+.mcp-vault-scope-box small {
+  display: block;
+}
+.mcp-vault-scope-box small {
+  color: var(--mcp-muted);
+  font-size: 0.75rem;
+  margin-top: 0.125rem;
+}
+.mcp-host-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.mcp-host-row > .mcp-host {
+  flex: 1;
+  min-width: 0;
+}
+.mcp-mode-select {
+  flex-shrink: 0;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--mcp-line);
+  border-radius: 0.4375rem;
+  background: var(--mcp-surface);
+  color: var(--mcp-text);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mcp-mode-select.mode-trusted,
+.mcp-reason-tag.mode-trusted {
+  border-color: var(--mcp-success);
+  color: var(--mcp-success);
+}
+.mcp-mode-select.mode-manual,
+.mcp-reason-tag.mode-manual {
+  border-color: var(--mcp-line-strong);
+  color: var(--mcp-muted);
+}

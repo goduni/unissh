@@ -876,6 +876,8 @@ fn grant_rows(review: &Value, integrations: &[Integration]) -> Vec<Value> {
                 "integration_id": id,
                 "active": active.contains(id),
                 "approval_mode": saved.get("approval_mode"),
+                "target_approval_modes": saved.get("target_approval_modes"),
+                "vault_scopes": saved.get("vault_scopes"),
                 "remaining_seconds": saved.get("remaining_seconds"),
                 "max_timeout_ms": saved.get("max_timeout_ms"),
                 "limits": saved.get("limits"),
@@ -917,6 +919,20 @@ fn grant_table(rows: &[Value]) -> String {
             "needs granting again (it expired, or a host or security record changed)"
         };
         out.push_str(&format!("{name}: {mode}, {expiry}{ceiling} — {state}\n"));
+        for scope in row
+            .get("vault_scopes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let vid = text(scope, "vault_id");
+            let scope_mode = scope
+                .get("approval_mode")
+                .and_then(Value::as_str)
+                .map(|m| format!(" ({m})"))
+                .unwrap_or_default();
+            out.push_str(&format!("  [vault scope] {vid}: all hosts{scope_mode}\n"));
+        }
         for host in row
             .get("hosts")
             .and_then(Value::as_array)
