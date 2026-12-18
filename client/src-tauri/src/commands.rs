@@ -2887,7 +2887,7 @@ pub async fn local_volumes() -> ApiResult<Vec<dto::LocalVolume>> {
         tauri::async_runtime::spawn_blocking(|| {
             let disks = sysinfo::Disks::new_with_refreshed_list().map_err(ApiError::other)?;
             let mut out: Vec<dto::LocalVolume> = Vec::new();
-            for d in disks.list() {
+            for d in &disks {
                 let mount = d.mount_point();
                 let path = mount.to_string_lossy().into_owned();
                 if path.is_empty() || d.total_space() == 0 {
