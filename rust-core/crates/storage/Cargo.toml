@@ -25,9 +25,9 @@ sha2 = "0.10"
 #   * Linux musl (the static CLI binary, client.yml `cli` job): a static binary
 #     has no system libcrypto to link against either, so it vendors the same way.
 [target.'cfg(not(any(windows, target_os = "android", target_os = "ios", target_env = "musl")))'.dependencies]
-rusqlite = { version = "0.39", features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher"] }
 [target.'cfg(any(windows, target_os = "android", target_os = "ios", target_env = "musl"))'.dependencies]
-rusqlite = { version = "0.39", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [features]
 # Portable CLI/macOS bundles cannot depend on Homebrew's libcrypto path.
@@ -39,9 +39,9 @@ tempfile = "3"
 # Raw connection for the upgrade test (we build a v3 DB before Storage::open).
 # Mirror the per-OS SQLCipher/OpenSSL split above.
 [target.'cfg(not(any(windows, target_os = "android", target_os = "ios", target_env = "musl")))'.dev-dependencies]
-rusqlite = { version = "0.39", features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher"] }
 [target.'cfg(any(windows, target_os = "android", target_os = "ios", target_env = "musl"))'.dev-dependencies]
-rusqlite = { version = "0.39", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [lints]
 workspace = true
