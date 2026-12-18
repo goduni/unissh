@@ -5725,6 +5725,7 @@ fn automation_managed_connection_reuse_stdin_and_revision_invalidation() {
         revision,
         cancel: CancelToken::new(),
         deadline: Some(Instant::now() + Duration::from_secs(30)),
+        target_binding: None,
     };
     assert!(matches!(
         core.automation_connect(&target, policy(target.revision), None),
@@ -5821,6 +5822,75 @@ fn automation_managed_connection_reuse_stdin_and_revision_invalidation() {
     connection.close();
     core.lock();
     assert!(matches!(core.automation_revision(), Err(FfiError::Locked)));
+}
+
+#[cfg(unix)]
+#[test]
+fn automation_target_binding_survives_unrelated_writes_but_drops_on_cross_process_revocation() {
+    use std::sync::{Arc, Mutex};
+    use unissh_ffi::{automation::ConnectionPolicy, CancelToken};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db").to_str().unwrap().to_owned();
+    let keyset = dir.path().join("keyset").to_str().unwrap().to_owned();
+    let core1 = Core::new(db.clone(), keyset.clone());
+    let kit = core1.create_account(None).unwrap();
+    core1.create_vault("v".into(), "V".into()).unwrap();
+    let public = core1.generate_ssh_key("v".into(), "key".into()).unwrap();
+    let sshd = TestSshd::start(&public);
+    save_profile(&core1, "host", "127.0.0.1", sshd.port, "key", &[]);
+    core1
+        .ssh_exec(
+            "127.0.0.1".into(),
+            sshd.port,
+            "root".into(),
+            agent_auth("v", "key"),
+            "true".into(),
+            vec![],
+            None,
+        )
+        .unwrap();
+    core1
+        .automation_access_save(br#"["grant-active"]"#)
+        .unwrap();
+
+    let target = core1.automation_target("v".into(), "host".into()).unwrap();
+    let shared_deadline = Arc::new(Mutex::new(Some(Instant::now() + Duration::from_secs(30))));
+    let binding = target
+        .connection_binding()
+        .with_shared_deadline(shared_deadline)
+        .with_access_guard(Arc::new(|raw| {
+            raw == Some(br#"["grant-active"]"#.as_slice())
+        }));
+    let policy = ConnectionPolicy {
+        revision: target.revision,
+        cancel: CancelToken::new(),
+        deadline: None,
+        target_binding: Some(binding),
+    };
+    let connection = core1.automation_connect(&target, policy, None).unwrap();
+
+    // Unrelated DB write must keep the bound connection alive.
+    core1
+        .save_note("v".into(), "note-1".into(), "unrelated".into())
+        .unwrap();
+    assert!(connection.is_valid());
+
+    // Cross-process revocation updates mcp.access.v1 from a second Core instance;
+    // the 100ms background monitor must tear down the live connection automatically.
+    let core2 = Core::new(db, keyset);
+    core2.unlock(None, kit).unwrap();
+    core2.automation_access_save(b"[]").unwrap();
+
+    let until = Instant::now() + Duration::from_secs(2);
+    while connection.is_valid() {
+        assert!(
+            Instant::now() < until,
+            "bound connection did not drop after cross-process revocation"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    connection.close();
 }
 
 /// Sends one request to the system agent over a stream, as a client on the

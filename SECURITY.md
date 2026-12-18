@@ -455,8 +455,7 @@ metadata, policy and a security-state fingerprint, never SSH credentials. It is 
 synced. Live grants, sessions and output remain ephemeral and revision-bound.
 Lock, observed screen lock/suspend and exit stop work before cleanup. Native
 unlock/wake/restart can restore consent only while Core is unlocked, the original
-expiry is valid and current security records match. Changed security data requires
-renewed consent. Explicit revoke and token rotation/deletion remove saved consent.
+expiry is valid and current security records match. Changed security data requires renewed consent. Explicit revoke and integration deletion remove saved consent; token rotation ends live sessions and migrates saved host selection to the rotated identity.
 Connections and commands are never restored/replayed; HTTP cannot resume a native
 suspension or renew consent. Queued native resume callbacks cannot override newer
 lock/revocation events. Full encrypted database snapshot rollback remains outside

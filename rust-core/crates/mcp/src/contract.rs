@@ -18,9 +18,11 @@ pub struct ListRequest {
 pub struct OpenSession {
     #[schemars(length(min = 1))]
     pub target_id: String,
+    /// Optional idempotency key (1–128 chars). Omit to open a fresh session.
+    #[serde(default)]
     #[schemars(length(min = 1, max = 128))]
-    pub request_key: String,
-    /// Wait up to 30 seconds for readiness; omitted or zero returns immediately.
+    pub request_key: Option<String>,
+    /// Wait up to 30 seconds for readiness; defaults to 10000 ms (pass 0 to return immediately).
     #[schemars(range(max = 30_000))]
     pub wait_ms: Option<u32>,
 }
@@ -46,14 +48,16 @@ pub struct ExistingSessionCommand {
     /// Literal POSIX environment values for this invocation only. At most 64 entries / 16 KiB.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Optional idempotency key (1–128 chars). Omit for a fresh invocation.
+    #[serde(default)]
     #[schemars(length(min = 1, max = 128))]
-    pub request_key: String,
+    pub request_key: Option<String>,
     #[schemars(range(min = 1, max = 86_400_000))]
     pub timeout_ms: Option<u32>,
     /// Absolute POSIX directory for this exec only. No ~ or variable expansion.
     #[schemars(length(min = 1, max = 32768), pattern("^/"))]
     pub cwd: Option<String>,
-    /// Wait up to 30 seconds for completion/output; never approves a command.
+    /// Wait up to 30 seconds for completion/output; defaults to 10000 ms (pass 0 to return immediately). Never approves a command.
     #[schemars(range(max = 30_000))]
     pub wait_ms: Option<u32>,
 }
@@ -61,8 +65,9 @@ pub struct ExistingSessionCommand {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OneShotCommand {
-    /// Explicit JSON null. Unit, rather than Option, keeps this field required.
-    pub session_id: (),
+    /// Optional explicit null (may be omitted when `target_id` is provided).
+    #[serde(default)]
+    pub session_id: Option<()>,
     #[schemars(length(min = 1))]
     pub target_id: String,
     /// At most 32 KiB of UTF-8; each invocation has independent shell state.
@@ -74,14 +79,16 @@ pub struct OneShotCommand {
     /// Literal POSIX environment values for this invocation only. At most 64 entries / 16 KiB.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Optional idempotency key (1–128 chars). Omit for a fresh invocation.
+    #[serde(default)]
     #[schemars(length(min = 1, max = 128))]
-    pub request_key: String,
+    pub request_key: Option<String>,
     #[schemars(range(min = 1, max = 86_400_000))]
     pub timeout_ms: Option<u32>,
     /// Absolute POSIX directory for this exec only. No ~ or variable expansion.
     #[schemars(length(min = 1, max = 32768), pattern("^/"))]
     pub cwd: Option<String>,
-    /// Wait up to 30 seconds for completion/output; never approves a command.
+    /// Wait up to 30 seconds for completion/output; defaults to 10000 ms (pass 0 to return immediately). Never approves a command.
     #[schemars(range(max = 30_000))]
     pub wait_ms: Option<u32>,
 }
@@ -158,20 +165,29 @@ pub fn parse(name: &str, arguments: JsonObject) -> Result<ToolRequest, InvalidRe
         | ToolRequest::GetAccessStatus(_) => true,
         ToolRequest::OpenSession(r) => {
             !r.target_id.is_empty()
-                && !r.request_key.is_empty()
-                && r.request_key.len() <= 128
+                && valid_request_key(r.request_key.as_deref())
                 && valid_wait(r.wait_ms)
         }
         ToolRequest::CloseSession(r) => !r.session_id.is_empty(),
         ToolRequest::RunCommand(RunCommand::Existing(r)) => {
             !r.session_id.is_empty()
-                && valid_command(&r.command, &r.request_key, r.timeout_ms, r.cwd.as_deref())
+                && valid_command(
+                    &r.command,
+                    r.request_key.as_deref(),
+                    r.timeout_ms,
+                    r.cwd.as_deref(),
+                )
                 && valid_input(r.stdin.as_deref(), &r.env)
                 && valid_wait(r.wait_ms)
         }
         ToolRequest::RunCommand(RunCommand::OneShot(r)) => {
             !r.target_id.is_empty()
-                && valid_command(&r.command, &r.request_key, r.timeout_ms, r.cwd.as_deref())
+                && valid_command(
+                    &r.command,
+                    r.request_key.as_deref(),
+                    r.timeout_ms,
+                    r.cwd.as_deref(),
+                )
                 && valid_input(r.stdin.as_deref(), &r.env)
                 && valid_wait(r.wait_ms)
         }
@@ -201,9 +217,13 @@ fn valid_wait(wait: Option<u32>) -> bool {
     wait.is_none_or(|ms| ms <= 30_000)
 }
 
+fn valid_request_key(request_key: Option<&str>) -> bool {
+    request_key.is_none_or(|key| !key.is_empty() && key.len() <= 128)
+}
+
 fn valid_command(
     command: &str,
-    request_key: &str,
+    request_key: Option<&str>,
     timeout: Option<u32>,
     cwd: Option<&str>,
 ) -> bool {
@@ -212,8 +232,7 @@ fn valid_command(
         && !command.contains('\0')
         && cwd
             .is_none_or(|path| path.starts_with('/') && path.len() <= 32768 && !path.contains('\0'))
-        && !request_key.is_empty()
-        && request_key.len() <= 128
+        && valid_request_key(request_key)
         && timeout.is_none_or(|ms| (1..=86_400_000).contains(&ms))
 }
 
@@ -248,10 +267,10 @@ pub fn tools() -> Vec<Tool> {
         tool::<ListRequest>("get_access_status", "Inspect this application's native grant, approval mode, expiry and execution limits. Works while UniSSH is locked; never unlocks or grants access. Cursor is unsupported.", true),
         tool::<ListRequest>("list_commands", "List this application's retained commands (up to max_retained_commands from get_access_status), including request keys, previews, status and exit codes. No output or other applications' commands. Cursor is unsupported. Command metadata, request keys and retained output remain in memory until the grant ends, the app closes or newer commands displace the oldest finished ones past the retention limits.", true),
         tool::<ListRequest>("list_targets", "List servers allowed by the current UniSSH grant.", true),
-        tool::<OpenSession>("open_ssh_session", "Open a reusable SSH connection to an allowed target. Optional wait_ms (0..30000, default 0) waits for readiness; otherwise poll list_ssh_sessions. A connection does not share shell state or approve commands.", false),
+        tool::<OpenSession>("open_ssh_session", "Open a reusable SSH connection to an allowed target. Optional wait_ms (0..30000, default 10000) waits for readiness; pass 0 to return immediately and poll list_ssh_sessions. Optional request_key enables idempotent retries. A connection does not share shell state or approve commands.", false),
         tool::<ListRequest>("list_ssh_sessions", "List this integration's explicit SSH connections and their states. User terminal tabs and one-shot connections are excluded.", true),
         tool::<CloseSession>("close_ssh_session", "Close an SSH connection and cancel its commands. Detached remote processes may continue.", false),
-        tool::<RunCommand>("run_command", "Run a command under the native grant policy: manual confirmation or trusted application. Use session_id for an open connection, or explicit null plus target_id for a one-shot connection. Every command has independent shell state: cd and exports never persist. Optional stdin supplies up to 32 KiB UTF-8 followed by EOF; env sets literal POSIX variables for this invocation. Optional cwd is an absolute POSIX path for this invocation, without expansion. Optional wait_ms (0..30000, default 0) waits for completion; awaiting_approval returns immediately. The result includes an output page; continue get_command using next_cursor. Reuse request_key only for the same command, stdin, env, cwd, target/session and timeout; changing wait_ms is allowed.", false),
+        tool::<RunCommand>("run_command", "Run a command under the native grant policy: manual confirmation or trusted application. Pass session_id for an open connection, or target_id for a one-shot connection (session_id may be omitted or null). Every command has independent shell state: cd and exports never persist. Optional stdin supplies up to 32 KiB UTF-8 followed by EOF; env sets literal POSIX variables for this invocation. Optional cwd is an absolute POSIX path for this invocation, without expansion. Optional wait_ms (0..30000, default 10000) waits for completion; pass 0 to return immediately; awaiting_approval always returns immediately. The result includes an output page; continue get_command using next_cursor. Optional request_key enables idempotent retries (reuse only for the same command, stdin, env, cwd, target/session and timeout; changing wait_ms is allowed).", false),
         tool::<GetCommand>("get_command", "Get command state and a bounded output page. Chunks use encoding=utf8 for text or base64 for binary bytes; honor encoding per chunk. Resume using next_cursor, even after completion, until no more chunks. Optional wait_ms (0..30000) waits for new output or completion. Polling never renews permissions.", true),
         tool::<CancelCommand>("cancel_command", "Cancel a command's channel. This does not guarantee termination of detached remote processes.", false),
     ];

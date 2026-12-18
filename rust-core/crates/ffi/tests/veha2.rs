@@ -2098,7 +2098,12 @@ fn moved_vault_keeps_the_hosts_picked_for_an_mcp_integration() {
     core.create_account(None).unwrap();
     core.create_vault("loc".to_owned(), "Local".to_owned())
         .unwrap();
-    let saved = |vault: &str| {
+    let saved = |vault: &str, with_old_fp: bool| {
+        let mut fps = serde_json::Map::new();
+        fps.insert("[\"elsewhere\",\"web\"]".into(), serde_json::json!([9, 9]));
+        if with_old_fp {
+            fps.insert(format!("[\"{vault}\",\"web\"]"), serde_json::json!([1, 2]));
+        }
         serde_json::json!([{
             "integration_id": "it-1",
             "label": "Agent",
@@ -2106,9 +2111,14 @@ fn moved_vault_keeps_the_hosts_picked_for_an_mcp_integration() {
                 { "vault_id": vault, "profile_id": "web" },
                 { "vault_id": "elsewhere", "profile_id": "web" },
             ],
+            "target_ids": {
+                format!("[\"{vault}\",\"web\"]"): "tid-loc",
+                "[\"elsewhere\",\"web\"]": "tid-other",
+            },
+            "target_fingerprints": fps,
         }])
     };
-    core.automation_access_save(&serde_json::to_vec(&saved("loc")).unwrap())
+    core.automation_access_save(&serde_json::to_vec(&saved("loc", true)).unwrap())
         .unwrap();
 
     let new_id = core
@@ -2117,7 +2127,73 @@ fn moved_vault_keeps_the_hosts_picked_for_an_mcp_integration() {
 
     let after: serde_json::Value =
         serde_json::from_slice(&core.automation_access_load().unwrap().unwrap()).unwrap();
-    assert_eq!(after, saved(&new_id));
+    assert_eq!(after, saved(&new_id, false));
+}
+
+#[test]
+fn attached_ssh_certificate_changes_mcp_target_fingerprint() {
+    use unissh_ssh_agent::ssh_key::{
+        certificate::{Builder, CertType},
+        rand_core::OsRng,
+        Algorithm, LineEnding, PrivateKey,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = new_core(dir.path());
+    core.create_account(None).unwrap();
+    core.create_vault("v".to_owned(), "Vault".to_owned())
+        .unwrap();
+
+    let user_key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+    let user_pem = user_key.to_openssh(LineEnding::LF).unwrap().to_string();
+    core.import_ssh_key("v".into(), "k1".into(), user_pem, None)
+        .unwrap();
+    core.save_connection(
+        "v".into(),
+        unissh_ffi::ConnectionProfile {
+            profile_id: "h1".into(),
+            uid: String::new(),
+            label: "Cert Host".into(),
+            host: "cert.example".into(),
+            port: 22,
+            user: "deploy".into(),
+            auth: unissh_ffi::ProfileAuth::Key {
+                key_item_id: "k1".into(),
+            },
+            proxy: None,
+            username_template: None,
+            jumps: vec![],
+            tags: vec![],
+            startup_snippet_ids: vec![],
+            record_sessions: false,
+            agent_forward: false,
+            color: None,
+            icon: None,
+        },
+    )
+    .unwrap();
+
+    let before = core
+        .automation_target("v".into(), "h1".into())
+        .unwrap()
+        .fingerprint;
+
+    let ca_key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+    let mut cert_builder =
+        Builder::new_with_random_nonce(&mut OsRng, user_key.public_key(), 0, 2_000_000_000)
+            .unwrap();
+    cert_builder.cert_type(CertType::User).unwrap();
+    cert_builder.key_id("test-cert").unwrap();
+    cert_builder.valid_principal("deploy").unwrap();
+    let cert = cert_builder.sign(&ca_key).unwrap();
+    core.import_ssh_certificate("v".into(), "k1".into(), cert.to_openssh().unwrap())
+        .unwrap();
+
+    let after = core
+        .automation_target("v".into(), "h1".into())
+        .unwrap()
+        .fingerprint;
+    assert_ne!(before, after);
 }
 
 /// The copies are the same items: a key created a year ago must not look

@@ -18,16 +18,24 @@ fn run_modes_are_explicit_and_disjoint() {
         Ok(ToolRequest::RunCommand(RunCommand::Existing(_)))
     ));
     assert!(matches!(
+        request(json!({"session_id":"s", "command":"pwd"})),
+        Ok(ToolRequest::RunCommand(RunCommand::Existing(_)))
+    ));
+    assert!(matches!(
         request(json!({"session_id":null, "target_id":"t", "command":"pwd", "request_key":"k"})),
         Ok(ToolRequest::RunCommand(RunCommand::OneShot(_)))
     ));
+    assert!(matches!(
+        request(json!({"target_id":"t", "command":"pwd"})),
+        Ok(ToolRequest::RunCommand(RunCommand::OneShot(_)))
+    ));
     for args in [
-        json!({"target_id":"t", "command":"pwd", "request_key":"k"}),
         json!({"session_id":null, "command":"pwd", "request_key":"k"}),
         json!({"session_id":"s", "target_id":"t", "command":"pwd", "request_key":"k"}),
         json!({"session_id":12, "command":"pwd", "request_key":"k"}),
         json!({"session_id":"", "command":"pwd", "request_key":"k"}),
-        json!({"session_id":"s", "command":"pwd"}),
+        json!({"target_id":"", "command":"pwd"}),
+        json!({"target_id":"t", "command":"pwd", "request_key":""}),
     ] {
         assert!(
             matches!(request(args.clone()), Err(InvalidRequest::InvalidArguments)),
@@ -103,15 +111,15 @@ fn discovery_describes_only_the_supported_tools() {
     for variant in ["ExistingSessionCommand", "OneShotCommand"] {
         let definition = &schema["$defs"][variant];
         assert_eq!(definition["additionalProperties"], false);
-        assert!(definition["required"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("session_id")));
     }
-    assert_eq!(
-        schema["$defs"]["OneShotCommand"]["properties"]["session_id"]["type"],
-        "null"
-    );
+    assert!(schema["$defs"]["ExistingSessionCommand"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("session_id")));
+    assert!(schema["$defs"]["OneShotCommand"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("target_id")));
 }
 
 #[test]

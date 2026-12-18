@@ -34,7 +34,11 @@ starts with `0.`:
 
 ### Compatibility
 
-**Vault format: unchanged. Server protocol: unchanged.**
+**Vault format: unchanged. Server protocol: unchanged.** Device-local `mcp.access.v1` adds optional backward-compatible fields (`target_ids`, `target_fingerprints`); existing saved consents continue to read unchanged.
+
+### Changed
+
+- **MCP grant stability & tool ergonomics:** Per-target security fingerprints keep MCP grants and live sessions alive across unrelated vault writes, preserve stable `target_id`s across lock/restart/re-grant, perform non-destructive grant updates when policy is not tightened, and migrate saved host selections across token rotation. `open_ssh_session` and `run_command` now default `wait_ms` to `10000`, treat `request_key` as optional, and allow omitting `session_id` on one-shot `run_command`.
 
 ## [0.7.1] — 2026-10-31
 

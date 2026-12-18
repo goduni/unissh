@@ -565,18 +565,29 @@ fn integrations(home: Home, credentials: &Credentials, action: IntegrationsActio
             let store = open_integrations(&device.home)?;
             let found = find_integration(&store.list(), Some(&integration))?;
             let summary = format!(
-                "A new token for \"{}\" revokes its access; grant it hosts again afterwards.\n",
+                "A new token for \"{}\" ends its current sessions; its saved host access moves to the new token.\n",
                 one_line(&found.label)
             );
             if !unlock_confirmed(&device, &summary)? {
                 confirm(false, &summary)?;
             }
-            forget(&device, Some(&found.id))?;
-            let (_, token) = store
+            let b = broker(&device, Arc::new(NoPrompts));
+            // Confirm access storage is readable before mutating credentials.
+            b.grant_ticket().map_err(broker_failure)?;
+            let (new_id, token) = store
                 .rotate(&found.id)
                 .map_err(|e| Failure::msg(format!("cannot rotate the token: {e}")))?;
+            let migrate = b.migrate_access(&found.id, &new_id, None);
+            // Always print the newly persisted one-time token so rotation never
+            // loses it even if saved-access migration reports an error.
             println!("New token for \"{}\": {token}", one_line(&found.label));
             println!("{RESTART_HTTP}");
+            if let Err(e) = migrate {
+                eprintln!(
+                    "Warning: token was rotated, but migrating saved host access failed ({}). Re-grant hosts for this integration.",
+                    e.message()
+                );
+            }
         }
         IntegrationsAction::Rm { integration, yes } => {
             let device = crate::unlocked(home, credentials)?;
