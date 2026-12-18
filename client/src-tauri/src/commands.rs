@@ -2885,7 +2885,7 @@ pub async fn local_volumes() -> ApiResult<Vec<dto::LocalVolume>> {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         tauri::async_runtime::spawn_blocking(|| {
-            let disks = sysinfo::Disks::new_with_refreshed_list();
+            let disks = sysinfo::Disks::new_with_refreshed_list().map_err(ApiError::other)?;
             let mut out: Vec<dto::LocalVolume> = Vec::new();
             for d in disks.list() {
                 let mount = d.mount_point();
