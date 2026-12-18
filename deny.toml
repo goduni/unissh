@@ -36,6 +36,15 @@ ignore = [
     # (elliptic-curve 0.14, crypto-bigint 0.7) once it is out of release
     # candidates. Revisit then, or sooner if the advisory is extended to 0.5.
     "RUSTSEC-2026-0387",
+
+    # curve25519-dalek (RUSTSEC-2026-0620): scalar multiplication arithmetic bug
+    # in the AVX-512 backend. 5.x is patched (5.1.0, in the lockfile). 4.1.3 has
+    # no patched 4.x release and stays: it is pinned to ^4 by ed25519-dalek 2.2,
+    # x25519-dalek 2.0 (via hpke 0.12), and spake2 0.4. On 4.0.0–4.1.3 the AVX-512
+    # backend is only enabled on nightly Rust (the advisory's own workaround is
+    # "compile on stable"), and this repo builds on stable (rust-toolchain.toml).
+    # Revisit when the crypto stack moves off curve25519-dalek 4.x.
+    "RUSTSEC-2026-0620",
 ]
 
 [licenses]
@@ -54,6 +63,10 @@ allow = [
     # webpki-roots ships its trust-store data under CDLA-Permissive-2.0
     # (pulled in transitively via sqlx -> unissh-server).
     "CDLA-Permissive-2.0",
+    # sqlcipher-src bundles SQLite (blessing) and libtomcrypt (WTFPL) alongside
+    # SQLCipher (BSD-3-Clause) and its Rust wrapper (MIT).
+    "blessing",
+    "WTFPL",
 ]
 
 [bans]

@@ -30,7 +30,7 @@ unissh-ssh-agent = { path = "../ssh-agent" }
 unissh-ssh-transport = { path = "../ssh-transport" }
 unissh-sync = { path = "../sync" }
 
-uniffi = { version = "0.32", features = ["cli"] }
+uniffi = { version = "0.33", features = ["cli"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 # Logging facade — events surface through whatever logger the host installs
 # (tauri-plugin-log in the app; a no-op in tests). Metadata only, never secrets.
@@ -56,7 +56,7 @@ vendored-openssl = ["unissh-storage/vendored-openssl"]
 # and that name has exactly one definition.
 unissh-local-pty = { path = "../local-pty" }
 # In-process SSH server for password-authentication tests (hermetic).
-russh = "0.63"
+russh = "0.65"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "io-util"] }
 
 [lints]
