@@ -14,6 +14,8 @@ import {
 export function McpConnectionGuide({
   endpoint,
   enabled,
+  token,
+  initialClient = "claude",
   busy,
   copied,
   onCopy,
@@ -21,14 +23,16 @@ export function McpConnectionGuide({
 }: {
   endpoint: string;
   enabled: boolean;
+  token?: string | null;
+  initialClient?: McpClient;
   busy: boolean;
   copied: string | null;
-  onCopy: (kind: string, text: string) => void;
+  onCopy: (kind: string, text: string, secret?: boolean) => void;
   onOpenDocs: (url: string) => void;
 }) {
   const { t } = useTranslation();
   const id = useId();
-  const [client, setClient] = useState<McpClient>("claude");
+  const [client, setClient] = useState<McpClient>(initialClient);
   const [version, setVersion] = useState<OpenCodeVersion>("1");
   const names = {
     claude: "Claude Code",
@@ -45,7 +49,7 @@ export function McpConnectionGuide({
     other: "JSON",
   };
   const copyKey = `guide-${client}-${version}-${endpoint}`;
-  const snippet = connectionSnippet(client, endpoint, version);
+  const snippet = connectionSnippet(client, endpoint, version, token ?? undefined);
   const language =
     client === "claude" ? "Shell" : client === "codex" ? "TOML" : "JSON";
   const docs =
@@ -111,7 +115,7 @@ export function McpConnectionGuide({
                 variant="ghost"
                 icon="copy"
                 disabled={busy}
-                onClick={() => onCopy(copyKey, snippet)}
+                onClick={() => onCopy(copyKey, snippet, Boolean(token))}
               >
                 {t(copied === copyKey ? "mcp.copied" : "mcp.guide.copy")}
               </Btn>
@@ -123,7 +127,7 @@ export function McpConnectionGuide({
               <McpSnippet source={snippet} language={language} />
             </pre>
           </div>
-          <p>{t("mcp.guide.replaceToken")}</p>
+          <p>{t(token ? "mcp.guide.tokenIncluded" : "mcp.guide.replaceToken")}</p>
           <p>{t(`mcp.guide.verify.${client}`)}</p>
         </>
       )}

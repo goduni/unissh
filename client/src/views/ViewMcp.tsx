@@ -5,6 +5,7 @@ import { Btn, Field, Icon, Input } from "@/components/primitives";
 import { usePalette } from "@/theme/ThemeProvider";
 import { useTranslation, tDyn } from "@/i18n";
 import { writeSecretToClipboard } from "@/bridge/clipboard";
+import { apiErrorMessage } from "@/bridge/types";
 import * as api from "@/bridge/mcp";
 import { getRecording } from "@/bridge/api";
 import { RecordingPlayer } from "@/components/RecordingPlayer";
@@ -12,9 +13,11 @@ import { refreshMcp, useMcp } from "@/store/mcp";
 import { useApp } from "@/store/app";
 import { McpActivity } from "./mcp/McpActivity";
 import { MONO } from "@/theme/tokens";
-import { McpAccessEditor } from "./mcp/McpAccessEditor";
+import { McpAccessEditor, targetKey } from "./mcp/McpAccessEditor";
 import { formatDuration } from "./mcp/duration";
 import { McpConnectionGuide } from "./mcp/McpConnectionGuide";
+import { inferMcpClient, MCP_CLIENT_PRESETS } from "./mcp/connections";
+import { McpAgentLogo } from "./mcp/McpAgentLogo";
 import { McpAppLimitsSettings } from "./mcp/McpLimits";
 import "./mcp/mcp.css";
 
@@ -27,13 +30,15 @@ export function ViewMcp() {
   const [selected, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState("");
+  const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const [port, setPort] = useState("");
   const [serverOptions, setServerOptions] = useState(false);
   const [token, setToken] = useState<{ id: string; value: string } | null>(
     null,
   );
+  const [guideOpen, setGuideOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [editor, setEditor] = useState<{
     id: string;
@@ -57,12 +62,12 @@ export function ViewMcp() {
     if (!alive.current || operation.current) return;
     operation.current = true;
     setBusy(true);
-    setError(false);
+    setErrorMessage(null);
     try {
       await f();
       if (alive.current) await refreshMcp();
-    } catch {
-      if (alive.current) setError(true);
+    } catch (e) {
+      if (alive.current) setErrorMessage(apiErrorMessage(e) || t("mcp.error"));
     } finally {
       operation.current = false;
       if (alive.current) setBusy(false);
@@ -98,12 +103,113 @@ export function ViewMcp() {
       else await writeText(text);
       if (alive.current) setCopied(kind);
     });
+  const createIntegration = (rawName: string) => {
+    const trimmed = rawName.trim();
+    if (!trimmed || new TextEncoder().encode(trimmed).length > 120) return;
+    void act(async () => {
+      const result = await api.mcpCreate(trimmed);
+      if (alive.current) {
+        setSelected(result.id);
+        setToken({ id: result.id, value: result.token });
+        setGuideOpen(true);
+        setLabel("");
+        setAdding(false);
+        setEditor(null);
+      }
+    });
+  };
   const editAccess = () => {
     if (!integration) return;
     const id = integration.id;
     void act(async () => {
       const selection = await api.mcpTargets();
       if (alive.current) setEditor({ id, selection });
+    });
+  };
+  const renewSavedAccess = () => {
+    if (!integration || !savedAccess) return;
+    // Never blindly 1-click re-approve hosts whose security/connection settings
+    // changed: open the picker so the user reviews the current resolved targets.
+    const hasChangedTargets =
+      savedAccess.inactive_reason === "targets_changed" ||
+      (savedAccess.invalidated_targets ?? []).some((item) => item.reason === "changed");
+    if (hasChangedTargets) {
+      editAccess();
+      return;
+    }
+    const id = integration.id;
+    void act(async () => {
+      const selection = await api.mcpTargets();
+      const savedKeys = new Set(savedAccess.targets.map(targetKey));
+      const availableTargets = selection.targets.filter((target) =>
+        savedKeys.has(targetKey(target)),
+      );
+      if (!availableTargets.length) {
+        if (alive.current) setEditor({ id, selection });
+        return;
+      }
+      const nextSeconds =
+        savedAccess.remaining_seconds === null
+          ? null
+          : savedAccess.remaining_seconds > 0
+            ? savedAccess.remaining_seconds
+            : 8 * 3600;
+      await api.mcpGrant(
+        id,
+        availableTargets,
+        nextSeconds,
+        selection.ticket,
+        savedAccess.approval_mode ?? "manual",
+        savedAccess.max_timeout_ms ?? 600000,
+        savedAccess.limits ?? api.DEFAULT_GRANT_LIMITS,
+      );
+      if (alive.current) setEditor(null);
+    });
+  };
+  const saveGrant = (
+    targets: api.McpTarget[],
+    seconds: number | null,
+    approvalMode: api.McpApprovalMode,
+    maxTimeoutMs: number,
+    limits: api.McpGrantLimits,
+  ) => {
+    if (!integration || !editor) return;
+    const id = integration.id;
+    const ticket = editor.selection.ticket;
+    void act(async () => {
+      try {
+        await api.mcpGrant(
+          id,
+          targets,
+          seconds,
+          ticket,
+          approvalMode,
+          maxTimeoutMs,
+          limits,
+        );
+        if (alive.current) setEditor(null);
+      } catch (e) {
+        const msg = apiErrorMessage(e);
+        if (msg.toLowerCase().includes("changed") || msg.toLowerCase().includes("expired")) {
+          try {
+            const fresh = await api.mcpTargets();
+            if (alive.current) setEditor({ id, selection: fresh });
+          } catch {
+            // Preserve the original grant error if refreshing targets also fails.
+          }
+        }
+        throw e;
+      }
+    });
+  };
+  const submitRename = () => {
+    if (!renaming) return;
+    const trimmed = renaming.value.trim();
+    if (!trimmed || new TextEncoder().encode(trimmed).length > 120) return;
+    const { id } = renaming;
+    void act(async () => {
+      await api.mcpRename(id, trimmed);
+      if (alive.current) setRenaming(null);
     });
   };
   const confirmChange = (rotate: boolean) => {
@@ -121,6 +227,7 @@ export function ViewMcp() {
             if (alive.current) {
               setSelected(result.id);
               setToken({ id: result.id, value: result.token });
+              setGuideOpen(true);
             }
           } else {
             await api.mcpDelete(id);
@@ -129,10 +236,21 @@ export function ViewMcp() {
               setSelected(null);
             }
           }
-          if (alive.current) setEditor(null);
+          if (alive.current) {
+            setEditor(null);
+            setRenaming(null);
+          }
         }),
     });
   };
+  const liveToken = token && integration && token.id === integration.id ? token.value : null;
+  const accessStatus = savedAccess?.status;
+  const inactiveReason = savedAccess?.inactive_reason;
+  const invalidatedTargets = savedAccess?.invalidated_targets ?? [];
+  const needsAttention =
+    Boolean(status?.enabled) &&
+    Boolean(savedAccess) &&
+    (accessStatus === "inactive" || accessStatus === "partial" || !grant);
   const style = {
     "--mcp-bg": p.bg0,
     "--mcp-surface": p.bg1,
@@ -144,6 +262,7 @@ export function ViewMcp() {
     "--mcp-muted": p.txt2,
     "--mcp-accent": p.accent,
     "--mcp-danger": p.red,
+    "--mcp-warning": p.amber,
     "--mcp-success": p.green,
     "--mcp-accent-text": p.accentText,
     "--mcp-mono": MONO,
@@ -229,9 +348,9 @@ export function ViewMcp() {
               <McpAppLimitsSettings />
             </section>
           )}
-          {(error || failed || status.error) && (
+          {(errorMessage || failed || status.error) && (
             <div className="mcp-error" role="alert">
-              {status.error ? tDyn(`mcp.${status.error}`) : t("mcp.error")}
+              {status.error ? tDyn(`mcp.${status.error}`) : (errorMessage ?? t("mcp.error"))}
             </div>
           )}
           <div className="mcp-workspace">
@@ -250,6 +369,23 @@ export function ViewMcp() {
                   const access = status.activity.grants.find(
                     (g) => g.integration_id === i.id,
                   );
+                  const saved = status.activity.saved_access?.find(
+                    (g) => g.integration_id === i.id,
+                  );
+                  const subText = access
+                    ? saved?.status === "partial"
+                      ? t("mcp.partialSummary", {
+                          active: access.targets.length,
+                          total: saved.targets.length,
+                        })
+                      : duration(access)
+                    : saved && status.enabled
+                      ? t(
+                          saved.inactive_reason === "expired"
+                            ? "mcp.statusBadge.expired"
+                            : "mcp.statusBadge.needsReview",
+                        )
+                      : t("mcp.noGrant");
                   return (
                     <button
                       key={i.id}
@@ -261,14 +397,13 @@ export function ViewMcp() {
                       onClick={() => {
                         setSelected(i.id);
                         setEditor(null);
+                        setRenaming(null);
                       }}
                     >
                       <Icon name="link" size={17} />
                       <span>
                         <strong>{i.label}</strong>
-                        <small>
-                          {access ? duration(access) : t("mcp.noGrant")}
-                        </small>
+                        <small>{subText}</small>
                       </span>
                     </button>
                   );
@@ -279,23 +414,23 @@ export function ViewMcp() {
                   className="mcp-add"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (
-                      !label.trim() ||
-                      new TextEncoder().encode(label.trim()).length > 120
-                    )
-                      return;
-                    void act(async () => {
-                      const result = await api.mcpCreate(label.trim());
-                      if (alive.current) {
-                        setSelected(result.id);
-                        setToken({ id: result.id, value: result.token });
-                        setLabel("");
-                        setAdding(false);
-                        setEditor(null);
-                      }
-                    });
+                    createIntegration(label);
                   }}
                 >
+                  <div className="mcp-presets" role="group" aria-label={t("mcp.quickPresets")}>
+                    {MCP_CLIENT_PRESETS.map((preset) => (
+                      <button
+                        type="button"
+                        key={preset.client}
+                        className="mcp-chip"
+                        disabled={busy}
+                        onClick={() => createIntegration(preset.label)}
+                      >
+                        <McpAgentLogo client={preset.client} />
+                        <span>{preset.label}</span>
+                      </button>
+                    ))}
+                  </div>
                   <Field label={t("mcp.name")}>
                     <Input
                       autoFocus={adding}
@@ -357,7 +492,60 @@ export function ViewMcp() {
                 <>
                   <div className="mcp-detail-heading">
                     <div>
-                      <h2>{integration.label}</h2>
+                      {renaming?.id === integration.id ? (
+                        <form
+                          className="mcp-rename-form"
+                          aria-label={t("mcp.rename")}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            submitRename();
+                          }}
+                        >
+                          <Input
+                            autoFocus
+                            value={renaming.value}
+                            onChange={(value) => setRenaming({ id: integration.id, value })}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                setRenaming(null);
+                              }
+                            }}
+                            placeholder={t("mcp.nameExample")}
+                          />
+                          <Btn
+                            type="submit"
+                            disabled={
+                              busy ||
+                              !renaming.value.trim() ||
+                              new TextEncoder().encode(renaming.value.trim()).length > 120
+                            }
+                          >
+                            {t("common.save")}
+                          </Btn>
+                          <Btn
+                            type="button"
+                            variant="ghost"
+                            disabled={busy}
+                            onClick={() => setRenaming(null)}
+                          >
+                            {t("common.cancel")}
+                          </Btn>
+                        </form>
+                      ) : (
+                        <div className="mcp-title-row">
+                          <h2>{integration.label}</h2>
+                          <Btn
+                            variant="ghost"
+                            icon="pencil"
+                            disabled={busy}
+                            aria-label={t("mcp.rename")}
+                            onClick={() =>
+                              setRenaming({ id: integration.id, value: integration.label })
+                            }
+                          />
+                        </div>
+                      )}
                       <p>{t("mcp.tokenLifetime")}</p>
                     </div>
                     <div className="mcp-actions">
@@ -377,19 +565,19 @@ export function ViewMcp() {
                       />
                     </div>
                   </div>
-                  {token?.id === integration.id && (
+                  {liveToken && (
                     <section
                       className="mcp-token"
                       aria-label={t("mcp.newToken")}
                     >
                       <strong>{t("mcp.newToken")}</strong>
                       <p>{t("mcp.tokenOnce")}</p>
-                      <code>{token.value}</code>
+                      <code>{liveToken}</code>
                       <div className="mcp-actions">
                         <Btn
                           icon="copy"
                           disabled={busy}
-                          onClick={() => copy("token", token.value, true)}
+                          onClick={() => copy("token", liveToken, true)}
                         >
                           {t(
                             copied === "token" ? "mcp.copied" : "mcp.copyToken",
@@ -414,7 +602,7 @@ export function ViewMcp() {
                       <div className="mcp-actions">
                         <Btn
                           variant="outline"
-                          disabled={busy || !status.enabled}
+                          disabled={busy}
                           onClick={editAccess}
                         >
                           {t(grant ? "mcp.editAccess" : "mcp.grant")}
@@ -435,31 +623,66 @@ export function ViewMcp() {
                         )}
                       </div>
                     </div>
+                    {needsAttention && editor?.id !== integration.id && (
+                      <div className="mcp-status-banner" role="status">
+                        <div className="mcp-status-banner-body">
+                          <strong>
+                            {t(
+                              inactiveReason
+                                ? `mcp.reasons.${inactiveReason}`
+                                : "mcp.savedAccessInactive",
+                            )}
+                          </strong>
+                          {!!invalidatedTargets.length && (
+                            <ul className="mcp-invalidated-list">
+                              {invalidatedTargets.map((item) => (
+                                <li key={`${item.vault_id}:${item.profile_id}`}>
+                                  <span>
+                                    <strong>{item.label}</strong>{" "}
+                                    <code>
+                                      {item.user}@{item.host}:{item.port}
+                                    </code>
+                                  </span>
+                                  <span className={`mcp-reason-tag ${item.reason}`}>
+                                    {t(`mcp.targetReasons.${item.reason}`)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                        <div className="mcp-actions">
+                          <Btn disabled={busy} onClick={renewSavedAccess}>
+                            {t(
+                              inactiveReason === "expired"
+                                ? "mcp.renewAccess"
+                                : "mcp.reapproveAccess",
+                            )}
+                          </Btn>
+                          <Btn variant="outline" disabled={busy} onClick={editAccess}>
+                            {t("mcp.editAccess")}
+                          </Btn>
+                        </div>
+                      </div>
+                    )}
                     {editor?.id === integration.id ? (
                       <McpAccessEditor
                         key={editor.selection.ticket + editor.id}
                         selection={editor.selection}
                         initial={accessChoices?.targets ?? []}
-                        initialSeconds={accessChoices?.remaining_seconds ?? null}
+                        initialSeconds={
+                          accessChoices?.remaining_seconds == null
+                            ? null
+                            : accessChoices.remaining_seconds > 0
+                              ? accessChoices.remaining_seconds
+                              : 8 * 3600
+                        }
                         initialApprovalMode={accessChoices?.approval_mode ?? "manual"}
                         initialMaxTimeoutMs={accessChoices?.max_timeout_ms ?? 600000}
                         initialLimits={accessChoices?.limits}
                         busy={busy}
                         onCancel={() => setEditor(null)}
-                        onSave={(targets, seconds, approvalMode, maxTimeoutMs, limits) =>
-                          void act(async () => {
-                            await api.mcpGrant(
-                              integration.id,
-                              targets,
-                              seconds,
-                              editor.selection.ticket,
-                              approvalMode,
-                              maxTimeoutMs,
-                              limits,
-                            );
-                            if (alive.current) setEditor(null);
-                          })
-                        }
+                        onSave={saveGrant}
                       />
                     ) : grant ? (
                       <GrantedHosts targets={grant.targets} />
@@ -478,12 +701,18 @@ export function ViewMcp() {
                       if (alive.current) setRecording({ cast, title: run.target?.label ?? t("mcp.command") });
                     })}
                   />
-                  <details className="mcp-help">
+                  <details
+                    className="mcp-help"
+                    open={guideOpen}
+                    onToggle={(e) => setGuideOpen(e.currentTarget.open)}
+                  >
                     <summary>{t("mcp.connectHelp")}</summary>
                     <McpConnectionGuide
                       key={integration.id}
                       endpoint={status.endpoint}
                       enabled={status.enabled}
+                      token={liveToken}
+                      initialClient={inferMcpClient(integration.label)}
                       busy={busy}
                       copied={copied}
                       onCopy={copy}

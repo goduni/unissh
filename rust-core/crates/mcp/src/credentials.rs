@@ -149,6 +149,22 @@ impl Credentials {
             Ok(())
         })
     }
+    /// Rename an existing integration without rotating its bearer token or identity.
+    pub fn rename(&self, id: &str, label: String) -> io::Result<()> {
+        let trimmed = label.trim().to_owned();
+        if trimmed.is_empty() || trimmed.len() > 120 {
+            return Err(invalid());
+        }
+        self.mutate(|c| {
+            let record = c
+                .integrations
+                .iter_mut()
+                .find(|r| r.id == id)
+                .ok_or_else(invalid)?;
+            record.label = trimmed;
+            Ok(())
+        })
+    }
     /// Rotation changes the authenticated identity, so an already admitted HTTP
     /// request using the old token cannot acquire a newly created grant.
     pub fn rotate(&self, id: &str) -> io::Result<(String, String)> {
@@ -217,6 +233,20 @@ mod tests {
             reopened.authenticate(&new_token),
             Some(IntegrationId(new_id.clone()))
         );
+        reopened.rename(&new_id, "Renamed Client".into()).unwrap();
+        assert_eq!(
+            reopened
+                .list()
+                .into_iter()
+                .map(|i| i.label)
+                .collect::<Vec<_>>(),
+            vec!["Renamed Client".to_owned()]
+        );
+        assert_eq!(
+            reopened.authenticate(&new_token),
+            Some(IntegrationId(new_id.clone()))
+        );
+        assert!(reopened.rename(&new_id, "   ".into()).is_err());
         reopened.delete(&new_id).unwrap();
         assert!(reopened.authenticate(&new_token).is_none());
         #[cfg(unix)]

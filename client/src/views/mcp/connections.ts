@@ -10,20 +10,38 @@ export const MCP_CLIENTS = [
 export type McpClient = (typeof MCP_CLIENTS)[number];
 export type OpenCodeVersion = "1" | "2";
 
-// These templates intentionally never accept a token. Copying instructions must
-// not accidentally expose the one-time secret displayed elsewhere in the UI.
+export const MCP_CLIENT_PRESETS: { client: Exclude<McpClient, "other">; label: string }[] = [
+  { client: "claude", label: "Claude Code" },
+  { client: "codex", label: "Codex" },
+  { client: "opencode", label: "OpenCode" },
+  { client: "cursor", label: "Cursor" },
+];
+
+export function inferMcpClient(label: string): McpClient {
+  const lower = label.toLocaleLowerCase();
+  if (lower.includes("claude")) return "claude";
+  if (lower.includes("codex")) return "codex";
+  if (lower.includes("opencode") || lower.includes("open code")) return "opencode";
+  if (lower.includes("cursor")) return "cursor";
+  return "claude";
+}
+
+// Defaults to `<TOKEN>` unless a live one-time token is explicitly passed while
+// the one-time token banner is visible on screen.
 export function connectionSnippet(
   client: McpClient,
   endpoint: string,
   version: OpenCodeVersion = "1",
+  token?: string,
 ): string {
-  const headers = { Authorization: "Bearer <TOKEN>" };
+  const bearer = token ? `Bearer ${token}` : "Bearer <TOKEN>";
+  const headers = { Authorization: bearer };
   switch (client) {
     case "claude":
       // The endpoint comes from the native loopback listener (not a user label).
-      return `claude mcp add --transport http --scope user UniSSH "${endpoint}" --header "Authorization: Bearer <TOKEN>"`;
+      return `claude mcp add --transport http --scope user UniSSH "${endpoint}" --header "Authorization: ${bearer}"`;
     case "codex":
-      return `[mcp_servers.UniSSH]\nurl = ${JSON.stringify(endpoint)}\nhttp_headers = { Authorization = "Bearer <TOKEN>" }`;
+      return `[mcp_servers.UniSSH]\nurl = ${JSON.stringify(endpoint)}\nhttp_headers = { Authorization = ${JSON.stringify(bearer)} }`;
     case "opencode": {
       const server = { type: "remote", url: endpoint, oauth: false, headers };
       return JSON.stringify(
@@ -45,7 +63,7 @@ export function connectionSnippet(
         2,
       );
     case "other":
-      return mcpConfiguration(endpoint);
+      return mcpConfiguration(endpoint, token);
   }
 }
 

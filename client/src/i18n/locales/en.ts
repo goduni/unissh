@@ -77,6 +77,7 @@ export const en = {
       "docs": "{{client}} documentation",
       "enableFirst": "Enable MCP first to get the current connection address.",
       "replaceToken": "Replace <TOKEN> with the token for this application. It was shown once when you created or rotated it. Keep the completed configuration private and out of Git.",
+      "tokenIncluded": "Includes the one-time token shown above so you can paste it directly. Keep the completed configuration private and out of Git.",
       "local": "Run the AI application on this device and keep UniSSH open and unlocked. Choose hosts and a command confirmation mode above to grant access.",
       "instructions": {
         "claude": "Run this command in your terminal to add UniSSH to your personal Claude Code configuration, across projects.",
@@ -127,10 +128,39 @@ export const en = {
     "durationUnlimitedHint": "Access has no automatic time limit. You can revoke it at any time.",
     "durationUnits": {"minutes": "Minutes", "hours": "Hours", "days": "Days"},
     "thirtyMinutes": "30 minutes",
-    "accessLifetime": "Access is saved on this device and resumes after unlock or restart. Changes to vault or trust data require confirmation again. Active commands stop on lock.",
-    "savedAccessInactive": "Your host selection is saved. Access is paused, expired, or needs confirmation after vault changes.",
+    "accessLifetime": "Access is saved on this device and resumes after unlock or restart. Only security-relevant changes to a granted host require re-approval. Active commands stop on lock.",
+    "savedAccessInactive": "Your host selection is saved. Access is paused, expired, or needs confirmation after host changes.",
     "rotateTitle": "Rotate token for {{name}}?",
-    "rotateBody": "The old token will stop working and current host access will be revoked. Update the token in your AI application.",
+    "rotateBody": "The old token will stop working and active sessions will end. Your saved host selection is kept — update the token in your AI application.",
+    "rename": "Rename application",
+    "quickPresets": "Quick add",
+    "quickSelect": "Select by group or tag",
+    "advancedLimits": "Advanced limits",
+    "allowTrusted": "Trust & grant access",
+    "approveAndTrust": "Run & trust app",
+    "renewAccess": "Renew access",
+    "reapproveAccess": "Re-approve changes",
+    "partialSummary": "{{active}} of {{total}} hosts active",
+    "statusBadge": {
+      "expired": "Expired",
+      "needsReview": "Needs review"
+    },
+    "reasons": {
+      "expired": "Access expired. Renew with the same hosts and policy in one click.",
+      "locked": "Access is paused while UniSSH is locked.",
+      "targets_changed": "Some granted hosts changed their connection or security settings and were paused.",
+      "targets_removed": "Previously granted hosts were removed from your vault.",
+      "revoked": "Access is currently inactive. Re-approve to resume."
+    },
+    "targetReasons": {
+      "changed": "Changed",
+      "removed": "Removed"
+    },
+    "hostMenu": "MCP access",
+    "openMcpSettings": "Manage MCP…",
+    "hostMenuGranted": "Granted MCP access to {{name}}",
+    "hostMenuRemoved": "Removed host from {{name}}",
+    "hostMenuRevoked": "Revoked MCP access for {{name}}",
     "deleteTitle": "Remove {{name}}?",
     "deleteBody": "Its token will stop working. Host access and active MCP sessions for this application will be revoked.",
 

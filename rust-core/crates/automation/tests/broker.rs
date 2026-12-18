@@ -2245,3 +2245,64 @@ async fn manual_to_trusted_upgrade_unblocks_pending_approval_and_deduplicates_ta
     wait(&b, "a", rid).await;
     assert_eq!(exec.0.execs.load(Ordering::SeqCst), 1);
 }
+
+/// Native `trust_and_approve` approves the pending command and promotes the
+/// grant to `Trusted` so follow-up commands run immediately without prompts.
+#[tokio::test]
+async fn trust_and_approve_promotes_manual_grant_and_rename_preserves_access() {
+    let fake = Arc::new(Fake::default());
+    let b = Broker::new(fake.clone());
+    let t = target(&b, "a").await;
+    let first = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"target_id":t,"command":"pwd"}),
+    )
+    .await
+    .unwrap();
+    let queued = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"target_id":t,"command":"whoami"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["state"], "awaiting_approval");
+    assert_eq!(queued["state"], "awaiting_approval");
+    let rid = first["run_id"].as_str().unwrap();
+    let rid2 = queued["run_id"].as_str().unwrap();
+    b.trust_and_approve(rid).unwrap();
+    wait(&b, "a", rid).await;
+    assert_eq!(b.review()["grants"][0]["approval_mode"], "trusted");
+
+    // Another command already queued in `awaiting_approval` must still be approvable.
+    b.approve(rid2, true).unwrap();
+    wait(&b, "a", rid2).await;
+    assert_eq!(fake.execs.load(Ordering::SeqCst), 2);
+
+    // Subsequent command executes immediately without manual approval.
+    let second = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"target_id":t,"command":"id"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second["state"], "completed");
+    assert_eq!(fake.execs.load(Ordering::SeqCst), 3);
+
+    // Renaming updates label non-destructively.
+    b.rename_owner("a", "Claude Code").unwrap();
+    assert_eq!(b.review()["grants"][0]["label"], "Claude Code");
+
+    // Ticket advancement across one expected suspend succeeds, and rejects extra revocations.
+    let before = b.grant_ticket().unwrap();
+    b.suspend();
+    b.resume();
+    assert!(b.advance_ticket_after_suspend(&before).is_ok());
+    b.revoke(None);
+    assert!(b.advance_ticket_after_suspend(&before).is_err());
+}

@@ -316,6 +316,8 @@ pub fn run() {
             #[cfg(desktop)]
             mcp::mcp_delete_integration,
             #[cfg(desktop)]
+            mcp::mcp_rename_integration,
+            #[cfg(desktop)]
             mcp::mcp_grant,
             #[cfg(desktop)]
             mcp::mcp_revoke,
@@ -325,6 +327,8 @@ pub fn run() {
             mcp::mcp_set_limits,
             #[cfg(desktop)]
             mcp::mcp_approve,
+            #[cfg(desktop)]
+            mcp::mcp_approve_and_trust,
             #[cfg(desktop)]
             mcp::mcp_targets,
             #[cfg(desktop)]

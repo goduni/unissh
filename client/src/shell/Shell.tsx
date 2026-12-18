@@ -11,6 +11,7 @@ import { BTN_RESET, Icon, IconName, Logo, ResizeHandle, VaultBadge } from "@/com
 import { FlatAvatar, SyncBadge } from "@/components/mono";
 import { syncLeftBehind } from "@/bridge/syncReport";
 import { useExternalEdits } from "@/sftp/external-edit";
+import { useMcp } from "@/store/mcp";
 import { useMenu } from "@/components/a11y";
 import { useApp, HOST_FILTER_ALL, HOST_FILTER_UNGROUPED } from "@/store/app";
 import { hostDrag } from "@/support/hostDrag";
@@ -761,6 +762,18 @@ function SidebarRail({ onExpand }: { onExpand?: () => void }) {
   const editsNeedingAttention = useExternalEdits((s) =>
     s.edits.some((e) => e.state === "conflict" || e.state === "error"),
   );
+  const mcpStatus = useMcp((s) => s.status);
+  const mcpPending = mcpStatus?.activity.runs.filter((r) => r.state === "awaiting_approval").length ?? 0;
+  const mcpLive =
+    (mcpStatus?.activity.sessions.filter((s) => s.state === "ready" || s.state === "connecting").length ?? 0) +
+    (mcpStatus?.activity.runs.filter(
+      (r) =>
+        r.state === "running" ||
+        r.state === "queued" ||
+        r.state === "connecting" ||
+        r.state === "cancelling",
+    ).length ?? 0);
+  const mcpBadge = mcpPending > 0 ? p.amber : mcpLive > 0 ? p.green : undefined;
   const vaults = useApp((s) => s.vaults);
   const vaultId = useApp((s) => s.vaultId);
   const setVault = useApp((s) => s.setVault);
@@ -849,7 +862,7 @@ function SidebarRail({ onExpand }: { onExpand?: () => void }) {
           the rail is what says so from anywhere else. */}
       {item("folders", "sftp", editsNeedingAttention ? p.amber : undefined)}
       {item("radio", "run")}
-      {isDesktopOs() && item("link", "mcp")}
+      {isDesktopOs() && item("link", "mcp", mcpBadge)}
       {item("key", "keys")}
       {item("branch", "tunnels")}
       {item("shieldcheck", "known")}
@@ -922,6 +935,18 @@ export function Sidebar({
   const editsNeedingAttention = useExternalEdits((s) =>
     s.edits.some((e) => e.state === "conflict" || e.state === "error"),
   );
+  const mcpStatus = useMcp((s) => s.status);
+  const mcpPending = mcpStatus?.activity.runs.filter((r) => r.state === "awaiting_approval").length ?? 0;
+  const mcpLive =
+    (mcpStatus?.activity.sessions.filter((s) => s.state === "ready" || s.state === "connecting").length ?? 0) +
+    (mcpStatus?.activity.runs.filter(
+      (r) =>
+        r.state === "running" ||
+        r.state === "queued" ||
+        r.state === "connecting" ||
+        r.state === "cancelling",
+    ).length ?? 0);
+  const mcpBadge = mcpPending > 0 ? p.amber : mcpLive > 0 ? p.green : undefined;
   const hosts = useApp((s) => s.hosts);
   const groups = useApp((s) => s.groups);
   const terminals = useApp((s) => s.terminals);
@@ -1068,7 +1093,16 @@ export function Sidebar({
             onClick={() => ctx.go("sftp")}
           />
           <NavItem icon="radio" label={t("nav.run")} active={RUN_ROUTES.includes(route)} onClick={() => ctx.go("run")} />
-          {isDesktopOs() && <NavItem icon="link" label={t("mcp.tab")} active={route === "mcp"} onClick={() => ctx.go("mcp")} />}
+          {isDesktopOs() && (
+            <NavItem
+              icon="link"
+              label={t("mcp.tab")}
+              count={(mcpPending > 0 ? mcpPending : mcpLive) || undefined}
+              badge={mcpBadge}
+              active={route === "mcp"}
+              onClick={() => ctx.go("mcp")}
+            />
+          )}
         </NavGroup>
         <NavGroup label={t("shell.vaultNetworkHeader")}>
           {/* Sidebar numbers are LIVE state (open terminals, active tunnels) or

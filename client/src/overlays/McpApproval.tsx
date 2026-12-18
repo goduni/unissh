@@ -4,7 +4,7 @@ import { Modal } from "@/components/Modal";
 import { usePalette } from "@/theme/ThemeProvider";
 import { MONO, rem } from "@/theme/tokens";
 import { useTranslation } from "@/i18n";
-import { mcpApprove, visibleCommand } from "@/bridge/mcp";
+import { mcpApprove, mcpApproveAndTrust, visibleCommand } from "@/bridge/mcp";
 import { useAuthPrompts } from "@/store/authPrompt";
 import { clearMcp, refreshMcp, useMcp } from "@/store/mcp";
 
@@ -22,15 +22,22 @@ export function McpApproval() {
   }, [selectedRun, pending[0]?.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (authenticating || !selectedRun || selectedRun.command === undefined || !selectedRun.target) return null;
   const run = selectedRun; const target = run.target!;
-  const decide = async (allowed: boolean) => {
+  const decide = async (allowed: boolean, trust = false) => {
     if (busy) return; setBusy(true); setError(false);
-    try { await mcpApprove(run.run_id, allowed); await refreshMcp(); } catch { setError(true); } finally { setBusy(false); }
+    try {
+      if (allowed && trust) await mcpApproveAndTrust(run.run_id);
+      else await mcpApprove(run.run_id, allowed);
+      await refreshMcp();
+    } catch { setError(true); } finally { setBusy(false); }
   };
+  const grant = status?.activity.grants.find(g => g.integration_id === run.integration_id);
+  const multiHost = (grant?.targets.length ?? 0) > 1;
   return <Modal key={run.run_id} icon="shield" title={t("mcp.approvalTitle")}
     subtitle={<span style={{ color: p.txt2, overflowWrap: "anywhere" }}>{status?.integrations.find(i => i.id === run.integration_id)?.label}</span>}
     onClose={() => { void decide(false); }} zIndex={390} w={620}
     footer={<div onKeyDownCapture={e => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); } }} style={{ display: "flex", gap: rem(10), flexWrap: "wrap" }}>
       <Btn variant="outline" disabled={busy} onClick={() => void decide(false)}>{t("mcp.deny")}</Btn>
+      <Btn variant="outline" disabled={busy || failed} title={multiHost ? t("mcp.trustedDisclosure") : undefined} onClick={() => void decide(true, true)}>{t("mcp.approveAndTrust")}</Btn>
       <Btn disabled={busy || failed} onClick={() => void decide(true)}>{t("mcp.approve")}</Btn>
     </div>}>
     <p style={{ margin: 0, overflowWrap: "anywhere" }}><strong>{target.label}</strong><br />{target.user}@{target.host}:{target.port}</p>
