@@ -35,6 +35,12 @@ import { systemAgentSetShared, systemAgentSharedKeys, systemAgentStatus } from "
 import { guard } from "@/store/action";
 import { isKeyOld, keyUsageCount } from "@/support/keyHygiene";
 import { keyRowRotationActions, type KeyRowRotationAction } from "@/support/keyRotation";
+import {
+  pickIdentityVault,
+  refreshIdentityVault,
+  resolveIdentityItems,
+  type FetchedVaultItems,
+} from "@/support/identityVault";
 import { useFmt } from "@/i18n/format";
 
 type SecretTab = "keys" | "passwords" | "notes" | "identities";
@@ -1766,7 +1772,7 @@ function NewIdentityCard({
   keys: ItemInfo[];
   passwords: ItemInfo[];
   vault: string;
-  onChanged: () => void;
+  onChanged: () => void | Promise<void>;
 }) {
   const p = usePalette();
   const { t } = useTranslation();
@@ -1801,7 +1807,7 @@ function NewIdentityCard({
         user: user.trim(),
         ...credToFields(cred),
       });
-      onChanged();
+      await onChanged();
       ctx.toast(t("secrets.identitySaved"), "ok");
       setOpen(false);
       setName("");
@@ -1919,7 +1925,7 @@ function IdentityCard({
   keys: ItemInfo[];
   passwords: ItemInfo[];
   vault: string;
-  onChanged: () => void;
+  onChanged: () => void | Promise<void>;
 }) {
   const p = usePalette();
   const { t } = useTranslation();
@@ -1953,7 +1959,7 @@ function IdentityCard({
         ...credToFields(cred),
       });
       setIdent(await api.getIdentity(vault, item.itemId));
-      onChanged();
+      await onChanged();
       setEditing(false);
       ctx.toast(t("secrets.identitySaved"), "ok");
     } catch (e) {
@@ -1981,7 +1987,7 @@ function IdentityCard({
       onConfirm: async () => {
         try {
           await api.deleteIdentity(vault, item.itemId);
-          onChanged();
+          await onChanged();
           ctx.toast(t("secrets.identityDeleted"), "ok");
         } catch (e) {
           ctx.toast(apiErrorMessage(e), "err");
@@ -2273,34 +2279,30 @@ function IdentitiesTab({
   openSignal,
   isMobile,
   privateVaults,
+  vault,
+  items,
+  onSelectVault,
+  onChanged,
 }: {
   openSignal: number;
   isMobile: boolean;
   /** The account's PRIVATE vaults (local, or cloud in a space you own) — the only
    *  valid homes for identities. Identities live here, not in a shared team vault. */
   privateVaults: VaultInfo[];
+  vault: string;
+  items: ItemInfo[];
+  onSelectVault: (id: string) => void;
+  onChanged: () => void | Promise<void>;
 }) {
   const p = usePalette();
   const { t } = useTranslation();
   const servers = useApp((s) => s.servers);
   const openModal = useApp((s) => s.openModal);
-  const [vault, setVault] = useState<string>("");
-  const [reload, setReload] = useState(0);
-  const [items, setItems] = useState<ItemInfo[]>([]);
 
   // Open the vault modal and select the vault it creates. NOT silently auto-created:
   // a company member picks Local vs a Cloud vault in their own Space, rather than being
   // defaulted onto on-device storage.
-  const newVault = () => openModal({ kind: "identityVault", onCreated: (id) => setVault(id) });
-
-  // Keep a valid selection. Prefer a cloud vault in a Space YOU own (company-perimeter
-  // identities) over a local one, so company identities don't default to on-device.
-  useEffect(() => {
-    if (privateVaults.length && !privateVaults.some((v) => v.vaultId === vault)) {
-      const owned = privateVaults.find((v) => isOwnedCloud(v, servers));
-      setVault((owned ?? privateVaults[0]).vaultId);
-    }
-  }, [privateVaults, servers, vault]);
+  const newVault = () => openModal({ kind: "identityVault", onCreated: (id) => onSelectVault(id) });
 
   // Bridge: the host-binding UI still resolves the default identity vault via the
   // account-state pointer. Once we have a private vault, make sure that pointer is set
@@ -2315,26 +2317,9 @@ function IdentitiesTab({
       .catch(() => {});
   }, [vault]);
 
-  // Load the selected vault's items (identities + keys/passwords for the cred pickers).
-  useEffect(() => {
-    if (!vault) {
-      setItems([]);
-      return;
-    }
-    let alive = true;
-    api
-      .listItems(vault)
-      .then((its) => alive && setItems(its))
-      .catch(() => alive && setItems([]));
-    return () => {
-      alive = false;
-    };
-  }, [vault, reload]);
-
   const identities = items.filter((i) => i.itemType === ItemType.Identity);
   const keys = items.filter((i) => i.itemType === ItemType.SshKey);
   const passwords = items.filter((i) => i.itemType === ItemType.Password);
-  const onChanged = () => setReload((n) => n + 1);
 
   if (!privateVaults.length) {
     return (
@@ -2374,7 +2359,7 @@ function IdentitiesTab({
         vaults={privateVaults}
         servers={servers}
         selected={vault}
-        onSelect={setVault}
+        onSelect={onSelectVault}
         onCreate={newVault}
       />
       {identities.length === 0 && (
@@ -2391,7 +2376,7 @@ function IdentitiesTab({
       >
         {identities.map((id) => (
           <IdentityCard
-            key={id.itemId}
+            key={`${vault}:${id.itemId}`}
             item={id}
             keys={keys}
             passwords={passwords}
@@ -2418,15 +2403,44 @@ export function ViewSecrets() {
   const ctx = useCtx();
   const isMobile = useNarrow(); // width-aware: also true on a narrow desktop window
   const route = useApp((s) => s.route);
+  const activeVaultId = useApp((s) => s.vaultId);
   const items = useApp((s) => s.items);
   const vaults = useApp((s) => s.vaults);
   const servers = useApp((s) => s.servers);
+  const lastSyncAt = useApp((s) => s.syncStatus.lastSyncAt);
   // Identities live in one of YOUR PRIVATE vaults (local, or a cloud vault in a space
   // you own) — never a shared team vault (would leak to members). The Identities tab
   // manages them across those vaults; the core enforces single-member on write.
   const privateVaults = vaults.filter(
     (v) => v.syncTarget !== "cloud" || isOwnedCloud(v, servers),
   );
+  const [selectedIdentityVault, setSelectedIdentityVault] = useState<string>("");
+  const identityVault = pickIdentityVault(selectedIdentityVault, privateVaults, servers, activeVaultId);
+  const [otherVaultItems, setOtherVaultItems] = useState<FetchedVaultItems | null>(null);
+  const [identityReload, setIdentityReload] = useState(0);
+
+  // When Identities targets a vault other than the active workspace vault, fetch
+  // its items here so both the Identities tab and its header counter stay in sync.
+  useEffect(() => {
+    if (!identityVault || identityVault === activeVaultId) return;
+    let alive = true;
+    api
+      .listItems(identityVault)
+      .then((its) => alive && setOtherVaultItems({ vaultId: identityVault, items: its }))
+      .catch(() => alive && setOtherVaultItems({ vaultId: identityVault, items: [] }));
+    return () => {
+      alive = false;
+    };
+  }, [identityVault, activeVaultId, identityReload, lastSyncAt]);
+
+  const identityItems = resolveIdentityItems(identityVault, activeVaultId, items, otherVaultItems);
+  const onIdentityChanged = () =>
+    refreshIdentityVault(
+      identityVault,
+      useApp.getState().vaultId,
+      () => useApp.getState().reloadVault(),
+      () => setIdentityReload((n) => n + 1),
+    );
 
   const tab: SecretTab =
     route === "passwords"
@@ -2440,7 +2454,7 @@ export function ViewSecrets() {
   const keys = items.filter((i) => i.itemType === ItemType.SshKey);
   const passwords = items.filter((i) => i.itemType === ItemType.Password);
   const notes = items.filter((i) => i.itemType === ItemType.Note);
-  const identities = items.filter((i) => i.itemType === ItemType.Identity);
+  const identities = identityItems.filter((i) => i.itemType === ItemType.Identity);
 
   const counts: Record<SecretTab, number> = {
     keys: keys.length,
@@ -2507,7 +2521,15 @@ export function ViewSecrets() {
         {tab === "keys" && <KeysTab keys={keys} isMobile={isMobile} />}
         {tab === "passwords" && <PasswordsTab passwords={passwords} openSignal={addSignal} isMobile={isMobile} />}
         {tab === "identities" && (
-          <IdentitiesTab openSignal={addSignal} isMobile={isMobile} privateVaults={privateVaults} />
+          <IdentitiesTab
+            openSignal={addSignal}
+            isMobile={isMobile}
+            privateVaults={privateVaults}
+            vault={identityVault}
+            items={identityItems}
+            onSelectVault={setSelectedIdentityVault}
+            onChanged={onIdentityChanged}
+          />
         )}
         {tab === "notes" && <NotesTab notes={notes} openSignal={addSignal} />}
       </div>
