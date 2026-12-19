@@ -290,16 +290,39 @@ pub async fn mcp_rotate_integration(
     id: String,
 ) -> ApiResult<Value> {
     let _serial = state.running.lock().await;
-    let broker = state.broker.clone();
-    let old = id.clone();
-    tauri::async_runtime::spawn_blocking(move || broker.forget_access(Some(&old)))
+    // Verify the vault/core is unlocked before mutating credentials so rotating
+    // while locked never orphans saved access under the old integration ID.
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || core.automation_revision())
         .await?
-        .map_err(|e| ApiError::other(e.message()))?;
-    let (id, token) = state
+        .map_err(|e| {
+            log::debug!("mcp: rotate requires unlocked core: {e}");
+            ApiError::other("Unlock UniSSH before rotating an MCP token.")
+        })?;
+    let old = id.clone();
+    // End live sessions and runs on the old identity before rotating, then
+    // migrate saved host selection to the new identity so rotating a token
+    // never discards the user's chosen hosts.
+    let broker = state.broker.clone();
+    let revoke_old = old.clone();
+    tauri::async_runtime::spawn_blocking(move || broker.revoke(Some(&revoke_old))).await?;
+    let (new_id, token) = state
         .credentials()?
         .rotate(&id)
         .map_err(|e| ApiError::other(format!("Cannot rotate MCP token: {e}")))?;
-    Ok(json!({"id":id,"token":token}))
+    let broker = state.broker.clone();
+    let migrated_id = new_id.clone();
+    if let Err(e) = tauri::async_runtime::spawn_blocking(move || {
+        broker.migrate_access(&old, &migrated_id, None)
+    })
+    .await?
+    {
+        log::warn!(
+            "mcp: migrating saved access after rotate failed: {}",
+            e.message()
+        );
+    }
+    Ok(json!({"id":new_id,"token":token}))
 }
 #[tauri::command]
 pub async fn mcp_delete_integration(

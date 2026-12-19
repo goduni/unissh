@@ -54,6 +54,7 @@ impl Executor for Execution {
                 user: "fixture".into(),
             },
             revision: [1, 0],
+            fingerprint: Vec::new(),
             payload: Arc::new(()),
         })
     }

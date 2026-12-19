@@ -109,6 +109,7 @@ impl Executor for Fake {
                 user: "test".into(),
             },
             revision: self.revision()?,
+            fingerprint: Vec::new(),
             payload: Arc::new(()),
         })
     }
@@ -420,7 +421,7 @@ async fn revoke_during_connect_discards_late_connection_and_cannot_execute() {
                 &b,
                 "a",
                 "open_ssh_session",
-                json!({"target_id":t,"request_key":"open"}),
+                json!({"target_id":t,"request_key":"open","wait_ms":0}),
             )
             .await
             .unwrap();
@@ -545,7 +546,7 @@ async fn physical_connection_limits_cover_cancelling_and_other_owners() {
                 &b,
                 owner,
                 "open_ssh_session",
-                json!({"target_id":target,"request_key":n.to_string()}),
+                json!({"target_id":target,"request_key":n.to_string(),"wait_ms":0}),
             )
             .await
             .unwrap();
@@ -1019,7 +1020,7 @@ async fn revoking_trusted_access_during_connection_prevents_execution_after_late
         &b,
         "a",
         "run_command",
-        json!({"session_id":null,"target_id":t,"command":"pwd","request_key":"late"}),
+        json!({"session_id":null,"target_id":t,"command":"pwd","request_key":"late","wait_ms":0}),
     )
     .await
     .unwrap();
@@ -2013,4 +2014,234 @@ async fn pending_approvals_show_the_exact_request_until_it_is_withdrawn() {
         .unwrap();
     assert!(b.pending_approvals().is_empty());
     assert!(!b.is_pending(&p.run_id));
+}
+
+/// Optional `request_key`, omitted `session_id` on one-shot `run_command`, and
+/// default `wait_ms` allow a trusted one-shot command to finish in a single call.
+#[tokio::test]
+async fn ergonomic_one_shot_runs_without_request_key_session_id_or_wait_ms() {
+    let fake = Arc::new(Fake::default());
+    let b = Broker::new(fake.clone());
+    let t = trusted_target(&b, "a").await;
+    let res = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"target_id":t,"command":"split-text"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["state"], "completed");
+    assert_eq!(res["exit_code"], 0);
+    assert!(!res["chunks"].as_array().unwrap().is_empty());
+    assert_eq!(fake.execs.load(Ordering::SeqCst), 1);
+
+    // Omitting request_key on open_ssh_session also works and defaults to waiting until ready.
+    let sess = call(&b, "a", "open_ssh_session", json!({"target_id":t}))
+        .await
+        .unwrap();
+    assert_eq!(sess["state"], "ready");
+    let sid = sess["session_id"].as_str().unwrap();
+    let res2 = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"session_id":sid,"command":"id"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res2["state"], "completed");
+    assert_eq!(fake.execs.load(Ordering::SeqCst), 2);
+}
+
+/// Non-destructive re-grant keeps live sessions and command history on unchanged
+/// targets while closing removed targets.
+#[tokio::test]
+async fn non_destructive_grant_update_preserves_unchanged_sessions_and_history() {
+    struct Fingerprinted(Fake);
+    impl Executor for Fingerprinted {
+        fn revision(&self) -> Result<[u64; 2]> {
+            self.0.revision()
+        }
+        fn resolve(&self, vault: &str, profile: &str) -> Result<Target> {
+            let mut t = self.0.resolve(vault, profile)?;
+            t.info.label = profile.into();
+            t.fingerprint = format!("{vault}:{profile}").into_bytes();
+            Ok(t)
+        }
+        fn connect(
+            &self,
+            t: &Target,
+            s: Cancel,
+            d: Option<Instant>,
+            a: &str,
+        ) -> Result<Arc<dyn Connection>> {
+            self.0.connect(t, s, d, a)
+        }
+    }
+
+    let exec = Arc::new(Fingerprinted(Fake::default()));
+    let b = Broker::new(exec.clone());
+    let ticket = b.grant_ticket().unwrap();
+    b.grant_with_policy(
+        "a",
+        "Agent".into(),
+        vec![("v".into(), "h1".into()), ("v".into(), "h2".into())],
+        Some(600),
+        &ticket,
+        ApprovalMode::Trusted,
+    )
+    .unwrap();
+    let list = call(&b, "a", "list_targets", json!({})).await.unwrap();
+    let targets = list["targets"].as_array().unwrap();
+    let t1 = targets.iter().find(|t| t["alias"] == "h1").unwrap()["target_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let t2 = targets.iter().find(|t| t["alias"] == "h2").unwrap()["target_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Open sessions on both targets and run a command on the first one.
+    let s1 = call(&b, "a", "open_ssh_session", json!({"target_id":t1}))
+        .await
+        .unwrap()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let s2 = call(&b, "a", "open_ssh_session", json!({"target_id":t2}))
+        .await
+        .unwrap()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r1 = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"session_id":s1,"command":"uname"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r1["state"], "completed");
+
+    // Re-grant keeping h1, dropping h2, adding h3 (policy not tightened).
+    let ticket = b.grant_ticket().unwrap();
+    b.grant_with_policy(
+        "a",
+        "Agent".into(),
+        vec![("v".into(), "h1".into()), ("v".into(), "h3".into())],
+        Some(3600),
+        &ticket,
+        ApprovalMode::Trusted,
+    )
+    .unwrap();
+
+    // Session s1 and its completed command history survived; s2 was closed.
+    let sessions = call(&b, "a", "list_ssh_sessions", json!({})).await.unwrap();
+    let sids: Vec<_> = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["session_id"].as_str().unwrap())
+        .collect();
+    assert!(sids.contains(&s1.as_str()), "unchanged session survived");
+    assert!(
+        !sids.contains(&s2.as_str()),
+        "removed target session closed"
+    );
+    let got = call(&b, "a", "get_command", json!({"run_id":r1["run_id"]}))
+        .await
+        .unwrap();
+    assert_eq!(got["state"], "completed");
+
+    // Shortening expiry tightens policy and revokes live sessions.
+    let ticket = b.grant_ticket().unwrap();
+    b.grant_with_policy(
+        "a",
+        "Agent".into(),
+        vec![("v".into(), "h1".into()), ("v".into(), "h3".into())],
+        Some(120),
+        &ticket,
+        ApprovalMode::Trusted,
+    )
+    .unwrap();
+    let sessions_after_shorten = call(&b, "a", "list_ssh_sessions", json!({})).await.unwrap();
+    assert!(sessions_after_shorten["sessions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+/// Promoting a `Manual` grant to `Trusted` via non-destructive re-grant still
+/// allows explicit native approval of runs already waiting in `awaiting_approval`,
+/// and duplicate `(vault, profile)` entries are deduplicated.
+#[tokio::test]
+async fn manual_to_trusted_upgrade_unblocks_pending_approval_and_deduplicates_targets() {
+    struct Fingerprinted(Fake);
+    impl Executor for Fingerprinted {
+        fn revision(&self) -> Result<[u64; 2]> {
+            self.0.revision()
+        }
+        fn resolve(&self, vault: &str, profile: &str) -> Result<Target> {
+            let mut t = self.0.resolve(vault, profile)?;
+            t.info.label = profile.into();
+            t.fingerprint = format!("{vault}:{profile}").into_bytes();
+            Ok(t)
+        }
+        fn connect(
+            &self,
+            t: &Target,
+            s: Cancel,
+            d: Option<Instant>,
+            a: &str,
+        ) -> Result<Arc<dyn Connection>> {
+            self.0.connect(t, s, d, a)
+        }
+    }
+
+    let exec = Arc::new(Fingerprinted(Fake::default()));
+    let b = Broker::new(exec.clone());
+    let ticket = b.grant_ticket().unwrap();
+    b.grant_with_policy(
+        "a",
+        "Agent".into(),
+        vec![("v".into(), "h1".into()), ("v".into(), "h1".into())],
+        Some(600),
+        &ticket,
+        ApprovalMode::Manual,
+    )
+    .unwrap();
+    let list = call(&b, "a", "list_targets", json!({})).await.unwrap();
+    assert_eq!(list["targets"].as_array().unwrap().len(), 1);
+    let tid = list["targets"][0]["target_id"].as_str().unwrap().to_owned();
+
+    let pending = call(
+        &b,
+        "a",
+        "run_command",
+        json!({"target_id": tid, "command": "pwd"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending["state"], "awaiting_approval");
+    let rid = pending["run_id"].as_str().unwrap();
+
+    // Upgrade Manual -> Trusted in place.
+    let ticket = b.grant_ticket().unwrap();
+    b.grant_with_policy(
+        "a",
+        "Agent".into(),
+        vec![("v".into(), "h1".into())],
+        Some(3600),
+        &ticket,
+        ApprovalMode::Trusted,
+    )
+    .unwrap();
+
+    // The already-queued manual approval must still be approvable.
+    b.approve(rid, true).unwrap();
+    wait(&b, "a", rid).await;
+    assert_eq!(exec.0.execs.load(Ordering::SeqCst), 1);
 }

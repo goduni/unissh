@@ -94,14 +94,18 @@ pub struct TargetInfo {
     pub user: String,
 }
 
-/// A resolved target: its description, the vault revision it was resolved at, and
-/// the executor's opaque connection payload.
+/// A resolved target: its description, the vault revision it was resolved at,
+/// its per-target security fingerprint, and the executor's opaque connection payload.
 #[derive(Clone)]
 pub struct Target {
     /// What the native UI and the audit log show.
     pub info: TargetInfo,
-    /// Vault revision at resolution; a later mutation invalidates the grant.
+    /// Vault revision at resolution; a later mutation invalidates the grant
+    /// unless per-target fingerprints confirm this target is unchanged.
     pub revision: [u64; 2],
+    /// Per-target security fingerprint (empty for legacy executors that bind to
+    /// whole-database `access_fingerprint()`).
+    pub fingerprint: Vec<u8>,
     /// Executor-specific connection data, opaque to the broker.
     pub payload: Arc<dyn Any + Send + Sync>,
 }
@@ -191,6 +195,32 @@ pub trait Executor: Send + Sync + 'static {
         deadline: Option<Instant>,
         attribution: &str,
     ) -> Result<Arc<dyn Connection>>;
+
+    /// Opens an SSH connection bound to a saved-access guard and optional shared
+    /// grant deadline. Default implementation delegates to [`Self::connect`].
+    fn connect_bound(
+        &self,
+        target: &Target,
+        cancel: Cancel,
+        deadline: Option<Instant>,
+        attribution: &str,
+        _binding: ConnectBinding,
+    ) -> Result<Arc<dyn Connection>> {
+        self.connect(target, cancel, deadline, attribution)
+    }
+}
+
+/// Predicate checked against raw `mcp.access.v1` bytes on revision bumps so
+/// cross-process revocations or rotations drop live SSH connections immediately.
+pub type AccessGuard = Arc<dyn Fn(Option<&[u8]>) -> bool + Send + Sync>;
+
+/// Optional live binding passed to [`Executor::connect_bound`].
+#[derive(Default)]
+pub struct ConnectBinding {
+    /// Verifies that the owning integration's persisted consent still authorizes this target.
+    pub access_guard: Option<AccessGuard>,
+    /// Shared grant deadline updated in place on non-destructive expiry extensions.
+    pub shared_deadline: Option<Arc<Mutex<Option<Instant>>>>,
 }
 
 struct LiveConnection {
@@ -218,7 +248,10 @@ struct Grant {
     label: String,
     revision: [u64; 2],
     until: Option<Instant>,
+    expires_unix: Option<u64>,
+    shared_deadline: Arc<Mutex<Option<Instant>>>,
     targets: BTreeMap<String, Target>,
+    consent_sig: Vec<u8>,
 }
 struct Session {
     created_unix_ms: u64,
@@ -276,6 +309,17 @@ struct State {
 /// shared by persistent and one-shot paths.
 const PAGE_BYTES: usize = 64 * 1024;
 const GRANTS_TOTAL: usize = 32;
+/// Default wait budget for `open_ssh_session` and `run_command` when callers
+/// omit `wait_ms`, so typical SSH connects and short commands finish in one tool
+/// call without extra polling (explicit `wait_ms: 0` still returns immediately).
+const DEFAULT_WAIT_MS: u32 = 10_000;
+
+struct TargetCheck {
+    tid: String,
+    vault_id: String,
+    profile_id: String,
+    fingerprint: Vec<u8>,
+}
 
 /// The native authorization broker: owns grants, SSH sessions and command runs.
 pub struct Broker {
@@ -329,10 +373,11 @@ impl Broker {
         stop: Cancel,
         deadline: Option<Instant>,
         attribution: &str,
+        binding: ConnectBinding,
     ) -> Result<Arc<dyn Connection>> {
-        let result = self
-            .executor
-            .connect(target, stop.clone(), deadline, attribution);
+        let result =
+            self.executor
+                .connect_bound(target, stop.clone(), deadline, attribution, binding);
         if result.is_err() {
             cancel(&stop);
         }
@@ -446,13 +491,20 @@ impl Broker {
             return Err(ToolError::GrantExpired);
         }
         let fingerprint = self.executor.access_fingerprint()?;
+        let existing_ids = self.existing_target_ids(owner);
         let mut resolved = BTreeMap::new();
+        let mut seen_keys = std::collections::BTreeSet::new();
         for (vault, profile) in targets {
+            let key = access::target_key(&vault, &profile);
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
             let target = self.executor.resolve(&vault, &profile)?;
             if target.revision != revision {
                 return Err(ToolError::GrantExpired);
             }
-            resolved.insert(id(), target);
+            let tid = existing_ids.get(&key).cloned().unwrap_or_else(id);
+            resolved.insert(tid, target);
         }
         if self.executor.revision()? != revision {
             return Err(ToolError::GrantExpired);
@@ -473,33 +525,156 @@ impl Broker {
                 return Err(ToolError::Busy);
             }
         }
-        self.save_grant(
+        let expires_unix = seconds.map(|s| access::now_unix() + u64::from(s));
+        let consent_sig = self.save_grant(
             owner,
             &label,
             &resolved,
-            seconds,
+            expires_unix,
             approval_mode,
             max_timeout_ms,
             limits,
             fingerprint,
         )?;
-        self.revoke_inner(Some(owner));
-        lock(&self.state).grants.insert(
-            owner.into(),
-            Grant {
-                max_timeout_ms,
-                approval_mode,
-                limits,
-                slots: Limiter::new(limits.max_connections),
-                epoch: id(),
+        let until = seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds.into()));
+        let policy_tightened = {
+            let state = lock(&self.state);
+            match state.grants.get(owner) {
+                None => true,
+                Some(old) => {
+                    let expiry_shortened = match (old.expires_unix, expires_unix) {
+                        (None, Some(_)) => true,
+                        (Some(old_exp), Some(new_exp)) => new_exp < old_exp,
+                        (_, None) => false,
+                    };
+                    old.targets.values().any(|t| t.fingerprint.is_empty())
+                        || expiry_shortened
+                        || (old.approval_mode == ApprovalMode::Trusted
+                            && approval_mode == ApprovalMode::Manual)
+                        || max_timeout_ms < old.max_timeout_ms
+                        || limits.max_connections < old.limits.max_connections
+                        || limits.max_active_commands < old.limits.max_active_commands
+                        || limits.retained_commands < old.limits.retained_commands
+                        || limits.retained_sessions < old.limits.retained_sessions
+                        || limits.output_per_run_bytes < old.limits.output_per_run_bytes
+                }
+            }
+        };
+        if policy_tightened {
+            self.revoke_inner(Some(owner));
+            lock(&self.state).grants.insert(
+                owner.into(),
+                Grant {
+                    max_timeout_ms,
+                    approval_mode,
+                    limits,
+                    slots: Limiter::new(limits.max_connections),
+                    epoch: id(),
+                    label,
+                    revision,
+                    until,
+                    expires_unix,
+                    shared_deadline: Arc::new(Mutex::new(until)),
+                    targets: resolved,
+                    consent_sig,
+                },
+            );
+        } else {
+            self.update_grant_in_place(
+                owner,
                 label,
+                resolved,
+                until,
+                expires_unix,
                 revision,
-                until: seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds.into())),
-                targets: resolved,
-            },
-        );
+                approval_mode,
+                max_timeout_ms,
+                limits,
+                consent_sig,
+            );
+        }
+        *lock(&self.access_revision) = Some(revision);
         log::info!("MCP grant issued: integration={owner}, ttl_seconds={seconds:?}, approval_mode={approval_mode:?}, limits={limits:?}");
         Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors grant fields updated in place under a single state lock"
+    )]
+    fn update_grant_in_place(
+        &self,
+        owner: &str,
+        label: String,
+        resolved: BTreeMap<String, Target>,
+        until: Option<Instant>,
+        expires_unix: Option<u64>,
+        revision: [u64; 2],
+        approval_mode: ApprovalMode,
+        max_timeout_ms: u32,
+        limits: GrantLimits,
+        consent_sig: Vec<u8>,
+    ) {
+        // Non-destructive update: preserve live sessions and command history
+        // for targets that remain unchanged; close only removed/changed ones.
+        let mut close = Vec::new();
+        let mut state = lock(&self.state);
+        let mut dropped_targets = std::collections::BTreeSet::new();
+        if let Some(old) = state.grants.get(owner) {
+            for (tid, old_target) in &old.targets {
+                let unchanged = resolved.get(tid).is_some_and(|new_target| {
+                    !old_target.fingerprint.is_empty()
+                        && old_target.fingerprint == new_target.fingerprint
+                });
+                if !unchanged {
+                    dropped_targets.insert(tid.clone());
+                }
+            }
+        }
+        if !dropped_targets.is_empty() {
+            self.revocation_epoch.fetch_add(1, Ordering::SeqCst);
+            state.sessions.retain(|_, s| {
+                if s.owner != owner || !dropped_targets.contains(&s.target) {
+                    return true;
+                }
+                cancel(&s.cancel);
+                if let Some(c) = s.connection.take() {
+                    close.push(c);
+                }
+                false
+            });
+            state.runs.retain(|_, r| {
+                if r.owner == owner && dropped_targets.contains(&r.target) {
+                    cancel(&r.cancel);
+                    false
+                } else {
+                    true
+                }
+            });
+            state.retained_bytes = state.runs.values().map(|r| r.bytes).sum();
+        }
+        for s in state.sessions.values_mut() {
+            if s.owner == owner {
+                s.expires_at = expires_unix;
+            }
+        }
+        if let Some(grant) = state.grants.get_mut(owner) {
+            grant.max_timeout_ms = max_timeout_ms;
+            grant.approval_mode = approval_mode;
+            grant.limits = limits;
+            grant.slots.set_capacity(limits.max_connections);
+            grant.label = label;
+            grant.revision = revision;
+            grant.until = until;
+            grant.expires_unix = expires_unix;
+            *lock(&grant.shared_deadline) = until;
+            grant.targets = resolved;
+            grant.consent_sig = consent_sig;
+        }
+        drop(state);
+        for connection in close {
+            std::thread::spawn(move || connection.inner.close());
+        }
     }
 
     /// Application-wide limits currently in force.
@@ -588,19 +763,143 @@ impl Broker {
         }
     }
 
+    /// When `automation_revision` advances, re-verify grants that carry per-target
+    /// fingerprints instead of revoking everything. Unchanged targets keep their
+    /// live sessions and runs; only changed/deleted targets are dropped.
+    /// Also checks persisted saved access so cross-process revocations or edits
+    /// (e.g. `unissh mcp grants rm` from another process) take effect immediately.
+    fn reconcile_revision(&self, owner: &str, epoch: &str, revision: [u64; 2]) {
+        let snapshot: Option<(Vec<u8>, Vec<TargetCheck>)> = {
+            let state = lock(&self.state);
+            state.grants.get(owner).and_then(|g| {
+                if g.epoch != epoch || g.revision == revision {
+                    return None;
+                }
+                if g.targets.values().any(|t| t.fingerprint.is_empty()) {
+                    return None;
+                }
+                Some((
+                    g.consent_sig.clone(),
+                    g.targets
+                        .iter()
+                        .map(|(tid, t)| TargetCheck {
+                            tid: tid.clone(),
+                            vault_id: t.info.vault_id.clone(),
+                            profile_id: t.info.profile_id.clone(),
+                            fingerprint: t.fingerprint.clone(),
+                        })
+                        .collect(),
+                ))
+            })
+        };
+        let Some((consent_sig, snapshot)) = snapshot else {
+            self.revoke_expired(owner, epoch);
+            return;
+        };
+        let consent_matches = self.executor.load_access().ok().is_some_and(|saved| {
+            saved
+                .iter()
+                .find(|s| s.integration_id() == owner)
+                .is_some_and(|s| s.signature() == consent_sig)
+        });
+        if !consent_matches {
+            self.revoke_expired(owner, epoch);
+            *lock(&self.access_revision) = None;
+            return;
+        }
+        let mut kept = BTreeMap::new();
+        let mut dropped = std::collections::BTreeSet::new();
+        for item in snapshot {
+            match self.executor.resolve(&item.vault_id, &item.profile_id) {
+                Ok(target)
+                    if target.revision == revision && target.fingerprint == item.fingerprint =>
+                {
+                    kept.insert(item.tid, target);
+                }
+                _ => {
+                    dropped.insert(item.tid);
+                }
+            }
+        }
+        let _admission = self
+            .admission
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.executor.revision().ok() != Some(revision) {
+            return;
+        }
+        if kept.is_empty() {
+            let matches = lock(&self.state)
+                .grants
+                .get(owner)
+                .is_some_and(|g| g.epoch == epoch);
+            if matches {
+                self.revocation_epoch.fetch_add(1, Ordering::SeqCst);
+                self.revoke_inner(Some(owner));
+            }
+            return;
+        }
+        let mut close = Vec::new();
+        let mut state = lock(&self.state);
+        if state
+            .grants
+            .get(owner)
+            .is_none_or(|g| g.epoch != epoch || g.until.is_some_and(|u| Instant::now() >= u))
+        {
+            return;
+        }
+        if let Some(grant) = state.grants.get_mut(owner) {
+            grant.revision = revision;
+            grant.targets = kept;
+        }
+        if !dropped.is_empty() {
+            self.revocation_epoch.fetch_add(1, Ordering::SeqCst);
+            state.sessions.retain(|_, s| {
+                if s.owner != owner || !dropped.contains(&s.target) {
+                    return true;
+                }
+                cancel(&s.cancel);
+                if let Some(c) = s.connection.take() {
+                    close.push(c);
+                }
+                false
+            });
+            state.runs.retain(|_, r| {
+                if r.owner == owner && dropped.contains(&r.target) && r.finished_at.is_none() {
+                    cancel(&r.cancel);
+                    false
+                } else {
+                    true
+                }
+            });
+            state.retained_bytes = state.runs.values().map(|r| r.bytes).sum();
+        }
+        drop(state);
+        for connection in close {
+            std::thread::spawn(move || connection.inner.close());
+        }
+    }
+
     fn sweep(&self) {
         let revision = self.executor.revision().ok();
         let now = Instant::now();
-        let expired: Vec<_> = lock(&self.state)
+        let stale: Vec<_> = lock(&self.state)
             .grants
             .iter()
-            .filter(|(_, g)| {
-                g.until.is_some_and(|until| now >= until) || Some(g.revision) != revision
+            .filter_map(|(o, g)| {
+                let time_expired = g.until.is_some_and(|until| now >= until);
+                let rev_changed = Some(g.revision) != revision;
+                (time_expired || rev_changed).then(|| (o.clone(), g.epoch.clone(), time_expired))
             })
-            .map(|(o, g)| (o.clone(), g.epoch.clone()))
             .collect();
-        for (owner, epoch) in expired {
-            self.revoke_expired(&owner, &epoch);
+        for (owner, epoch, time_expired) in stale {
+            if time_expired {
+                self.revoke_expired(&owner, &epoch);
+            } else if let Some(rev) = revision {
+                self.reconcile_revision(&owner, &epoch, rev);
+            } else {
+                self.revoke_expired(&owner, &epoch);
+            }
         }
         self.restore_access();
         // Never call Core while holding the broker state: exec callbacks acquire
@@ -693,7 +992,7 @@ impl Broker {
                 json!({"status": error.map_or_else(|| "ready".to_owned(), error_code),
                 "message": error.map_or("Access is ready.", ToolError::message),
                 "approval_mode": grant.map(|g| g.approval_mode),
-                "remaining_seconds": grant.and_then(|g| g.until).map(|d| d.saturating_duration_since(Instant::now()).as_secs()),
+                "remaining_seconds": grant.and_then(|g| g.expires_unix).map(|until| until.saturating_sub(access::now_unix())),
                 "limits": {"max_timeout_ms": max, "default_timeout_ms": 120_000_u32.min(max), "max_connections": limits.max_connections, "max_active_commands": limits.max_active_commands, "max_retained_commands": limits.retained_commands, "max_session_records": limits.retained_sessions,
                     "output_per_run_bytes":limits.output_per_run_bytes,"output_page_bytes":PAGE_BYTES,
                     "output_retention_seconds":null, "idle_session_seconds":300, "stdin_bytes":32768, "env_bytes":16384}}),
@@ -751,15 +1050,18 @@ impl Broker {
                 )
             }
             ToolRequest::OpenSession(r) => {
-                if let Some((sid, s)) = state.sessions.iter().find(|(_, s)| {
-                    s.owner == owner && s.epoch == epoch && s.request_key == r.request_key
-                }) {
-                    return if s.target == r.target_id {
-                        Ok(session_json(sid, s))
-                    } else {
-                        Err(ToolError::RequestConflict)
-                    };
+                if let Some(req_key) = &r.request_key {
+                    if let Some((sid, s)) = state.sessions.iter().find(|(_, s)| {
+                        s.owner == owner && s.epoch == epoch && s.request_key == *req_key
+                    }) {
+                        return if s.target == r.target_id {
+                            Ok(session_json(sid, s))
+                        } else {
+                            Err(ToolError::RequestConflict)
+                        };
+                    }
                 }
+                let request_key = r.request_key.unwrap_or_else(id);
                 let limits = grant.limits;
                 if state
                     .sessions
@@ -776,7 +1078,19 @@ impl Broker {
                     .cloned()
                     .ok_or(ToolError::TargetUnavailable)?;
                 let deadline = grant.until;
+                let expires_at = grant.expires_unix;
                 let attribution = grant.label.clone();
+                let connect_binding = ConnectBinding {
+                    access_guard: Some(access::live_access_guard(
+                        &owner,
+                        &target,
+                        grant.approval_mode,
+                        grant.max_timeout_ms,
+                        grant.limits,
+                        grant.expires_unix,
+                    )),
+                    shared_deadline: Some(grant.shared_deadline.clone()),
+                };
                 let owner_slot = grant.slots.try_acquire().ok_or(ToolError::Busy)?;
                 let permit = self.slots.try_acquire().ok_or(ToolError::Busy)?;
                 if !state.admit_session(&owner, limits.retained_sessions) {
@@ -791,25 +1105,25 @@ impl Broker {
                     owner: owner.clone(),
                     epoch,
                     target: r.target_id,
-                    request_key: r.request_key,
+                    request_key,
                     state: "connecting",
                     error: None,
                     cancel: stop.clone(),
                     connection: None,
                     idle: Instant::now(),
-                    expires_at: deadline.map(|deadline| {
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs()
-                            + deadline.saturating_duration_since(Instant::now()).as_secs()
-                    }),
+                    expires_at,
                 };
                 let result = session_json(&sid, &session);
                 state.sessions.insert(sid.clone(), session);
                 let broker = self.clone();
                 std::thread::spawn(move || {
-                    let connection = broker.connect(&target, stop.clone(), deadline, &attribution);
+                    let connection = broker.connect(
+                        &target,
+                        stop.clone(),
+                        deadline,
+                        &attribution,
+                        connect_binding,
+                    );
                     let mut state = lock(&broker.state);
                     if let Some(s) = state
                         .sessions
@@ -908,24 +1222,27 @@ impl Broker {
                 if timeout_ms > grant.max_timeout_ms {
                     return Err(ToolError::TimeoutLimit);
                 }
-                if let Some((rid, r)) = state
-                    .runs
-                    .iter()
-                    .find(|(_, r)| r.owner == owner && r.epoch == epoch && r.key == key)
-                {
-                    return if r.session == session
-                        && r.target == target_id
-                        && *r.command == command
-                        && r.stdin.as_ref().map(|v| v.as_str()) == stdin.as_deref()
-                        && *r.env == env
-                        && r.timeout_ms == timeout_ms
-                        && r.cwd.as_ref().map(|v| v.as_str()) == cwd.as_deref()
+                if let Some(req_key) = &key {
+                    if let Some((rid, r)) = state
+                        .runs
+                        .iter()
+                        .find(|(_, r)| r.owner == owner && r.epoch == epoch && r.key == *req_key)
                     {
-                        output::page(rid, r, None)
-                    } else {
-                        Err(ToolError::RequestConflict)
-                    };
+                        return if r.session == session
+                            && r.target == target_id
+                            && *r.command == command
+                            && r.stdin.as_ref().map(|v| v.as_str()) == stdin.as_deref()
+                            && *r.env == env
+                            && r.timeout_ms == timeout_ms
+                            && r.cwd.as_ref().map(|v| v.as_str()) == cwd.as_deref()
+                        {
+                            output::page(rid, r, None)
+                        } else {
+                            Err(ToolError::RequestConflict)
+                        };
+                    }
                 }
+                let key = key.unwrap_or_else(id);
                 if !grant.targets.contains_key(&target_id) {
                     return Err(ToolError::TargetUnavailable);
                 }
@@ -1095,7 +1412,7 @@ impl Broker {
                 "approval_mode": g.approval_mode,
                 "max_timeout_ms": g.max_timeout_ms,
                 "limits": g.limits,
-                "remaining_seconds": g.until.map(|until| until.saturating_duration_since(Instant::now()).as_secs()),
+                "remaining_seconds": g.expires_unix.map(|until| until.saturating_sub(access::now_unix())),
                 "targets": g.targets.values().map(|t| &t.info).collect::<Vec<_>>()
             })
         });
@@ -1314,7 +1631,7 @@ impl Broker {
             .get(&run.owner)
             .filter(|g| g.epoch == run.epoch && g.until.is_none_or(|until| Instant::now() < until))
             .ok_or(ToolError::GrantExpired)?;
-        if grant.approval_mode != mode {
+        if mode == ApprovalMode::Trusted && grant.approval_mode != ApprovalMode::Trusted {
             return Err(ToolError::ApprovalDenied);
         }
         let target = grant
@@ -1327,6 +1644,17 @@ impl Broker {
             .until
             .map_or(runtime_deadline, |until| until.min(runtime_deadline));
         let attribution = grant.label.clone();
+        let connect_binding = ConnectBinding {
+            access_guard: Some(access::live_access_guard(
+                &run.owner,
+                &target,
+                grant.approval_mode,
+                grant.max_timeout_ms,
+                grant.limits,
+                grant.expires_unix,
+            )),
+            shared_deadline: None,
+        };
         let (connection, slot) = if let Some(sid) = &run.session {
             let s = state
                 .sessions
@@ -1406,7 +1734,13 @@ impl Broker {
             let connection = match (connection, slot) {
                 (Some(c), _) => Ok(c),
                 (None, Some((slot, owner_slot))) => broker
-                    .connect(&target, stop.clone(), Some(deadline), &attribution)
+                    .connect(
+                        &target,
+                        stop.clone(),
+                        Some(deadline),
+                        &attribution,
+                        connect_binding,
+                    )
                     .map(|c| {
                         Arc::new(LiveConnection {
                             inner: c,
@@ -1520,9 +1854,16 @@ impl Backend for Broker {
         Box::pin(async move {
             let broker = broker.ok_or(ToolError::GrantExpired)?;
             let (wait, ms) = match &request {
-                ToolRequest::OpenSession(r) => (Some(Wait::Session), r.wait_ms),
-                ToolRequest::RunCommand(RunCommand::Existing(r)) => (Some(Wait::Run), r.wait_ms),
-                ToolRequest::RunCommand(RunCommand::OneShot(r)) => (Some(Wait::Run), r.wait_ms),
+                ToolRequest::OpenSession(r) => (
+                    Some(Wait::Session),
+                    Some(r.wait_ms.unwrap_or(DEFAULT_WAIT_MS)),
+                ),
+                ToolRequest::RunCommand(RunCommand::Existing(r)) => {
+                    (Some(Wait::Run), Some(r.wait_ms.unwrap_or(DEFAULT_WAIT_MS)))
+                }
+                ToolRequest::RunCommand(RunCommand::OneShot(r)) => {
+                    (Some(Wait::Run), Some(r.wait_ms.unwrap_or(DEFAULT_WAIT_MS)))
+                }
                 ToolRequest::GetCommand(r) => (Some(Wait::Output(r.clone())), r.wait_ms),
                 ToolRequest::GetAccessStatus(_)
                 | ToolRequest::ListCommands(_)
@@ -1798,6 +2139,7 @@ mod deadlines {
                     user: "fixture".into(),
                 },
                 revision: [1, 0],
+                fingerprint: Vec::new(),
                 payload: Arc::new(()),
             })
         }

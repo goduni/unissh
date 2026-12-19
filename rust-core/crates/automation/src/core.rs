@@ -114,6 +114,7 @@ impl Executor for CoreExecutor {
                 user: t.user.clone(),
             },
             revision: t.revision,
+            fingerprint: t.fingerprint.clone(),
             payload: Arc::new(t),
         })
     }
@@ -123,6 +124,22 @@ impl Executor for CoreExecutor {
         cancel: Cancel,
         deadline: Option<Instant>,
         attribution: &str,
+    ) -> Result<Arc<dyn Connection>> {
+        self.connect_bound(
+            target,
+            cancel,
+            deadline,
+            attribution,
+            ConnectBinding::default(),
+        )
+    }
+    fn connect_bound(
+        &self,
+        target: &Target,
+        cancel: Cancel,
+        deadline: Option<Instant>,
+        attribution: &str,
+        binding: ConnectBinding,
     ) -> Result<Arc<dyn Connection>> {
         let target = target
             .payload
@@ -140,6 +157,13 @@ impl Executor for CoreExecutor {
             asked: AtomicBool::new(false),
         });
         let prompter: Arc<dyn AuthPrompter> = prompt.clone();
+        let mut target_binding = target.connection_binding();
+        if let Some(guard) = binding.access_guard {
+            target_binding = target_binding.with_access_guard(guard);
+        }
+        if let Some(shared_deadline) = binding.shared_deadline {
+            target_binding = target_binding.with_shared_deadline(shared_deadline);
+        }
         self.core
             .automation_connect(
                 target,
@@ -147,6 +171,7 @@ impl Executor for CoreExecutor {
                     revision: target.revision,
                     cancel: CancelToken::from_shared(cancel),
                     deadline,
+                    target_binding: Some(target_binding),
                 },
                 Some(prompter),
             )

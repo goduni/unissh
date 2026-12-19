@@ -216,6 +216,68 @@ impl Storage {
         Ok(digest.finalize().to_vec())
     }
 
+    /// Trust and membership fingerprint scoped to ONE vault (its vault row,
+    /// membership manifests/grants, epoch floor, trust anchor, and pinned member
+    /// keys). Used by per-target MCP consent binding so edits to unrelated vaults,
+    /// notes, passwords, snippets, or other hosts' known_hosts never invalidate a
+    /// target's grant.
+    pub fn vault_trust_fingerprint(&self, vault_id: &[u8]) -> Result<Vec<u8>, StorageError> {
+        use rusqlite::types::ValueRef;
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        digest.update(b"unissh.mcp-vault-trust.v1");
+        let hash_query =
+            |digest: &mut Sha256, query: &str, bind_vault: bool| -> Result<(), StorageError> {
+                digest.update((query.len() as u64).to_be_bytes());
+                digest.update(query.as_bytes());
+                let mut statement = self.conn.prepare(query)?;
+                let columns = statement.column_count();
+                let mut rows = if bind_vault {
+                    statement.query(params![vault_id])?
+                } else {
+                    statement.query([])?
+                };
+                while let Some(row) = rows.next()? {
+                    digest.update([0xff]);
+                    for index in 0..columns {
+                        match row.get_ref(index)? {
+                            ValueRef::Null => digest.update([0]),
+                            ValueRef::Integer(n) => {
+                                digest.update([1]);
+                                digest.update(n.to_be_bytes());
+                            }
+                            ValueRef::Real(n) => {
+                                digest.update([2]);
+                                digest.update(n.to_bits().to_be_bytes());
+                            }
+                            ValueRef::Text(bytes) => {
+                                digest.update([3]);
+                                digest.update((bytes.len() as u64).to_be_bytes());
+                                digest.update(bytes);
+                            }
+                            ValueRef::Blob(bytes) => {
+                                digest.update([4]);
+                                digest.update((bytes.len() as u64).to_be_bytes());
+                                digest.update(bytes);
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            };
+        for (query, bind_vault) in [
+            ("SELECT vault_id,sync_target,wrapped_vk,version,tombstone,signature,author_pubkey,key_epoch,cache_policy,sync_tenant FROM vaults WHERE vault_id = ?1", true),
+            ("SELECT vault_id,key_epoch,manifest_blob,signature,author_pubkey FROM membership_manifests WHERE vault_id = ?1 ORDER BY key_epoch", true),
+            ("SELECT vault_id,member_pubkey,key_epoch,role,wrapped_vk,signature,author_pubkey,not_after FROM membership_grants WHERE vault_id = ?1 ORDER BY member_pubkey,key_epoch", true),
+            ("SELECT vault_id,key_epoch FROM vault_epoch_floor WHERE vault_id = ?1", true),
+            ("SELECT vault_id,genesis_owner_pubkey FROM vault_trust_anchor WHERE vault_id = ?1", true),
+            ("SELECT account_id,member_pubkey,fingerprint FROM pinned_member_keys ORDER BY account_id", false),
+        ] {
+            hash_query(&mut digest, query, bind_vault)?;
+        }
+        Ok(digest.finalize().to_vec())
+    }
+
     /// Writes an instance metadata value (e.g. instance_id).
     pub fn set_meta(&self, key: &str, value: &[u8]) -> Result<(), StorageError> {
         self.conn.execute(

@@ -289,10 +289,7 @@ async fn every_tool_dispatches_only_after_validating_arguments() {
         ),
         ("list_ssh_sessions", json!({})),
         ("close_ssh_session", json!({"session_id":"s"})),
-        (
-            "run_command",
-            json!({"session_id":null, "target_id":"t", "command":"pwd", "request_key":"k"}),
-        ),
+        ("run_command", json!({"target_id":"t", "command":"pwd"})),
         ("get_command", json!({"run_id":"r", "wait_ms":0})),
         ("cancel_command", json!({"run_id":"r"})),
     ] {
@@ -305,7 +302,7 @@ async fn every_tool_dispatches_only_after_validating_arguments() {
     let result = fixture
         .rpc(call(
             "run_command",
-            json!({"target_id":"t", "command":"pwd", "request_key":"k"}),
+            json!({"session_id":"s", "target_id":"t", "command":"pwd"}),
         ))
         .await;
     assert_eq!(result["error"]["code"], -32602);
