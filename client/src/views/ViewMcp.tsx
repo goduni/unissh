@@ -128,11 +128,12 @@ export function ViewMcp() {
   };
   const renewSavedAccess = () => {
     if (!integration || !savedAccess) return;
-    // Never blindly 1-click re-approve hosts whose security/connection settings
-    // changed: open the picker so the user reviews the current resolved targets.
+    // Never blindly 1-click re-approve hosts or vaults whose security/trust
+    // settings changed: open the picker so the user reviews current targets.
     const hasChangedTargets =
       savedAccess.inactive_reason === "targets_changed" ||
-      (savedAccess.invalidated_targets ?? []).some((item) => item.reason === "changed");
+      (savedAccess.invalidated_targets ?? []).some((item) => item.reason === "changed") ||
+      (savedAccess.invalidated_vaults ?? []).length > 0;
     if (hasChangedTargets) {
       editAccess();
       return;
@@ -144,7 +145,11 @@ export function ViewMcp() {
       const availableTargets = selection.targets.filter((target) =>
         savedKeys.has(targetKey(target)),
       );
-      if (!availableTargets.length) {
+      const validVaultIds = new Set(selection.vaults.map((v) => v.id));
+      const availableScopes = (savedAccess.vault_scopes ?? []).filter((s) =>
+        validVaultIds.has(s.vault_id),
+      );
+      if (!availableTargets.length && !availableScopes.length) {
         if (alive.current) setEditor({ id, selection });
         return;
       }
@@ -162,6 +167,8 @@ export function ViewMcp() {
         savedAccess.approval_mode ?? "manual",
         savedAccess.max_timeout_ms ?? 600000,
         savedAccess.limits ?? api.DEFAULT_GRANT_LIMITS,
+        savedAccess.target_approval_modes,
+        availableScopes,
       );
       if (alive.current) setEditor(null);
     });
@@ -172,6 +179,8 @@ export function ViewMcp() {
     approvalMode: api.McpApprovalMode,
     maxTimeoutMs: number,
     limits: api.McpGrantLimits,
+    targetApprovalModes: Record<string, api.McpApprovalMode>,
+    vaultScopes: api.McpVaultScope[],
   ) => {
     if (!integration || !editor) return;
     const id = integration.id;
@@ -186,6 +195,8 @@ export function ViewMcp() {
           approvalMode,
           maxTimeoutMs,
           limits,
+          targetApprovalModes,
+          vaultScopes,
         );
         if (alive.current) setEditor(null);
       } catch (e) {
@@ -243,10 +254,12 @@ export function ViewMcp() {
         }),
     });
   };
+  const vaults = useApp((s) => s.vaults);
   const liveToken = token && integration && token.id === integration.id ? token.value : null;
   const accessStatus = savedAccess?.status;
   const inactiveReason = savedAccess?.inactive_reason;
   const invalidatedTargets = savedAccess?.invalidated_targets ?? [];
+  const invalidatedVaults = savedAccess?.invalidated_vaults ?? [];
   const needsAttention =
     Boolean(status?.enabled) &&
     Boolean(savedAccess) &&
@@ -374,10 +387,12 @@ export function ViewMcp() {
                   );
                   const subText = access
                     ? saved?.status === "partial"
-                      ? t("mcp.partialSummary", {
-                          active: access.targets.length,
-                          total: saved.targets.length,
-                        })
+                      ? saved.vault_scopes?.length
+                        ? t("mcp.statusBadge.needsReview")
+                        : t("mcp.partialSummary", {
+                            active: access.targets.length,
+                            total: saved.targets.length,
+                          })
                       : duration(access)
                     : saved && status.enabled
                       ? t(
@@ -633,8 +648,24 @@ export function ViewMcp() {
                                 : "mcp.savedAccessInactive",
                             )}
                           </strong>
-                          {!!invalidatedTargets.length && (
+                          {(!!invalidatedTargets.length || !!invalidatedVaults.length) && (
                             <ul className="mcp-invalidated-list">
+                              {invalidatedVaults.map((item) => (
+                                <li key={`vault:${item.vault_id}`}>
+                                  <span>
+                                    <strong>
+                                      {vaults.find((v) => v.vaultId === item.vault_id)?.name ??
+                                        item.vault_id}
+                                    </strong>{" "}
+                                    <span className="mcp-reason-tag">
+                                      {t("mcp.vaultScopeBadge")}
+                                    </span>
+                                  </span>
+                                  <span className="mcp-reason-tag changed">
+                                    {t("mcp.targetReasons.changed")}
+                                  </span>
+                                </li>
+                              ))}
                               {invalidatedTargets.map((item) => (
                                 <li key={`${item.vault_id}:${item.profile_id}`}>
                                   <span>
@@ -669,7 +700,7 @@ export function ViewMcp() {
                       <McpAccessEditor
                         key={editor.selection.ticket + editor.id}
                         selection={editor.selection}
-                        initial={accessChoices?.targets ?? []}
+                        initial={savedAccess?.targets ?? grant?.targets ?? []}
                         initialSeconds={
                           accessChoices?.remaining_seconds == null
                             ? null
@@ -678,6 +709,12 @@ export function ViewMcp() {
                               : 8 * 3600
                         }
                         initialApprovalMode={accessChoices?.approval_mode ?? "manual"}
+                        initialTargetApprovalModes={
+                          savedAccess?.target_approval_modes ?? grant?.target_approval_modes
+                        }
+                        initialVaultScopes={
+                          savedAccess?.vault_scopes ?? grant?.vault_scopes
+                        }
                         initialMaxTimeoutMs={accessChoices?.max_timeout_ms ?? 600000}
                         initialLimits={accessChoices?.limits}
                         busy={busy}
@@ -685,7 +722,12 @@ export function ViewMcp() {
                         onSave={saveGrant}
                       />
                     ) : grant ? (
-                      <GrantedHosts targets={grant.targets} />
+                      <GrantedHosts
+                        targets={grant.targets}
+                        defaultMode={grant.approval_mode ?? "manual"}
+                        targetModes={grant.target_approval_modes}
+                        vaultScopes={grant.vault_scopes}
+                      />
                     ) : (
                       <p className="mcp-hint">
                         {t(status.enabled ? "mcp.accessHint" : "mcp.startHint")}
@@ -733,31 +775,70 @@ export function ViewMcp() {
   );
 }
 
-function GrantedHosts({ targets }: { targets: api.McpTarget[] }) {
+function GrantedHosts({
+  targets,
+  defaultMode,
+  targetModes,
+  vaultScopes,
+}: {
+  targets: api.McpTarget[];
+  defaultMode: api.McpApprovalMode;
+  targetModes?: Record<string, api.McpApprovalMode>;
+  vaultScopes?: api.McpVaultScope[];
+}) {
+  const { t } = useTranslation();
   const vaults = useApp((s) => s.vaults);
+  const scopedMap = new Map((vaultScopes ?? []).map((s) => [s.vault_id, s]));
+  const vaultIds = [...new Set([...targets.map((tgt) => tgt.vault_id), ...scopedMap.keys()])];
+  const hasMixedModes =
+    Object.values(targetModes ?? {}).some((m) => m !== defaultMode) ||
+    (vaultScopes ?? []).some((s) => s.approval_mode && s.approval_mode !== defaultMode);
   return (
     <div className="mcp-granted">
-      {[...new Set(targets.map((t) => t.vault_id))].map((id) => (
-        <div key={id} className="mcp-vault-group">
-          <div className="mcp-vault-label">
-            <Icon name="layers" size={16} />
-            <strong>{vaults.find((v) => v.vaultId === id)?.name ?? id}</strong>
-          </div>
-          {targets
-            .filter((t) => t.vault_id === id)
-            .map((target) => (
-              <div className="mcp-host" key={target.profile_id}>
-                <Icon name="server" size={16} />
-                <span>
-                  <strong>{target.label}</strong>
-                  <small>
-                    {target.user}@{target.host}:{target.port}
-                  </small>
+      {vaultIds.map((id) => {
+        const scope = scopedMap.get(id);
+        const vaultTargets = targets.filter((tgt) => tgt.vault_id === id);
+        return (
+          <div key={id} className="mcp-vault-group">
+            <div className="mcp-vault-label">
+              <Icon name="layers" size={16} />
+              <strong>{vaults.find((v) => v.vaultId === id)?.name ?? id}</strong>
+              {scope && (
+                <span className="mcp-reason-tag">
+                  {t("mcp.vaultScopeBadge")}
                 </span>
-              </div>
-            ))}
-        </div>
-      ))}
+              )}
+              {scope?.approval_mode && hasMixedModes && (
+                <span className={`mcp-reason-tag mode-${scope.approval_mode}`}>
+                  {t(`mcp.modeShort.${scope.approval_mode}`)}
+                </span>
+              )}
+            </div>
+            {vaultTargets.map((target) => {
+              const effective =
+                targetModes?.[targetKey(target)] ?? scope?.approval_mode ?? defaultMode;
+              return (
+                <div className="mcp-host-row" key={target.profile_id}>
+                  <div className="mcp-host">
+                    <Icon name="server" size={16} />
+                    <span>
+                      <strong>{target.label}</strong>
+                      <small>
+                        {target.user}@{target.host}:{target.port}
+                      </small>
+                    </span>
+                  </div>
+                  {hasMixedModes && (
+                    <span className={`mcp-reason-tag mode-${effective}`}>
+                      {t(`mcp.modeShort.${effective}`)}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
     </div>
   );
 }

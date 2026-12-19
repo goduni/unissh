@@ -14,6 +14,7 @@ use tauri::{Manager, State};
 use unissh_automation::{
     core::{CoreExecutor, PromptFactory},
     load_limits, save_limits, ApprovalMode, Broker, BrokerLimits, Cancel, GrantLimits,
+    GrantOptions, VaultScope,
 };
 use unissh_ffi::{AuthPromptRequest, AuthPrompter, Core};
 use unissh_mcp::{credentials::Credentials, CancellationToken, LocalServer};
@@ -367,6 +368,8 @@ pub async fn mcp_rename_integration(
 pub struct TargetRef {
     vault_id: String,
     profile_id: String,
+    #[serde(default)]
+    approval_mode: Option<ApprovalMode>,
 }
 #[tauri::command]
 #[expect(
@@ -386,13 +389,22 @@ pub async fn mcp_grant(
     approval_mode: Option<ApprovalMode>,
     max_timeout_ms: Option<u32>,
     limits: Option<GrantLimits>,
+    target_approval_modes: Option<std::collections::BTreeMap<String, ApprovalMode>>,
+    vault_scopes: Option<Vec<VaultScope>>,
 ) -> ApiResult<()> {
     let limits = limits.unwrap_or_default();
     if !limits.is_valid() {
         return Err(ApiError::other("MCP access limits are out of range."));
     }
-    if targets.is_empty() || targets.len() > 64 || seconds == Some(0) {
-        return Err(ApiError::other("Select between 1 and 64 hosts."));
+    let vault_scopes = vault_scopes.unwrap_or_default();
+    if (targets.is_empty() && vault_scopes.is_empty())
+        || targets.len() > 64
+        || vault_scopes.len() > 16
+        || seconds == Some(0)
+    {
+        return Err(ApiError::other(
+            "Select at least one host or vault scope (up to 64 hosts / 16 vaults).",
+        ));
     }
     let record = state
         .credentials()?
@@ -438,18 +450,36 @@ pub async fn mcp_grant(
     }
     let broker = state.broker.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        broker.grant_with_limits(
+        let mut resolved_target_modes = std::collections::BTreeMap::new();
+        if let Some(modes) = target_approval_modes {
+            for (raw_key, mode) in modes {
+                if let Ok((vault_id, profile_id)) =
+                    serde_json::from_str::<(String, String)>(&raw_key)
+                {
+                    resolved_target_modes.insert((vault_id, profile_id), mode);
+                }
+            }
+        }
+        let mut target_pairs = Vec::with_capacity(targets.len());
+        for t in targets {
+            if let Some(mode) = t.approval_mode {
+                resolved_target_modes.insert((t.vault_id.clone(), t.profile_id.clone()), mode);
+            }
+            target_pairs.push((t.vault_id, t.profile_id));
+        }
+        broker.grant_configured(
             &id,
             record.label,
-            targets
-                .into_iter()
-                .map(|t| (t.vault_id, t.profile_id))
-                .collect(),
+            target_pairs,
             seconds,
             &ticket,
-            approval_mode.unwrap_or_default(),
-            max_timeout_ms.unwrap_or(600_000),
-            limits,
+            GrantOptions {
+                approval_mode: approval_mode.unwrap_or_default(),
+                max_timeout_ms: max_timeout_ms.unwrap_or(600_000),
+                limits,
+                target_approval_modes: resolved_target_modes,
+                vault_scopes,
+            },
         )
     })
     .await?

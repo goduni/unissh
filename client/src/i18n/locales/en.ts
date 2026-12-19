@@ -161,6 +161,17 @@ export const en = {
     "hostMenuGranted": "Granted MCP access to {{name}}",
     "hostMenuRemoved": "Removed host from {{name}}",
     "hostMenuRevoked": "Revoked MCP access for {{name}}",
+    "vaultScopeToggle": "All hosts in this vault",
+    "vaultScopeHint": "Automatically includes new hosts added to this vault while vault trust is unchanged.",
+    "vaultScopeBadge": "All hosts in vault",
+    "vaultScopeMode": "Approval policy for this vault",
+    "allShort": "All",
+    "hostPolicyFor": "Command approval for {{name}}",
+    "modeShort": {
+      "default": "Default",
+      "manual": "Confirm",
+      "trusted": "Trust"
+    },
     "deleteTitle": "Remove {{name}}?",
     "deleteBody": "Its token will stop working. Host access and active MCP sessions for this application will be revoked.",
 

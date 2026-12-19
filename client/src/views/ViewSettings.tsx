@@ -2741,7 +2741,15 @@ function MoveToServerModal({
     mcpStatus()
       .then((st) => {
         const picked = [...(st.activity.saved_access ?? []), ...st.activity.grants];
-        if (alive) setMcpAffected(picked.some((a) => a.targets.some((tg) => tg.vault_id === vault.vaultId)));
+        if (alive) {
+          setMcpAffected(
+            picked.some(
+              (a) =>
+                a.targets.some((tg) => tg.vault_id === vault.vaultId) ||
+                (a.vault_scopes ?? []).some((s) => s.vault_id === vault.vaultId),
+            ),
+          );
+        }
       })
       .catch(() => {
         /* MCP unavailable on this platform or never enabled: nothing to pause */

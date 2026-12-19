@@ -3,7 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 export type McpApprovalMode = "manual" | "trusted";
 
 export interface McpTarget { vault_id: string; profile_id: string; label: string; host: string; port: number; user: string; tags?: string[]; groups?: string[] }
+export interface McpVaultScope { vault_id: string; approval_mode?: McpApprovalMode | null }
 export interface McpInvalidatedTarget { vault_id: string; profile_id: string; label: string; host: string; port: number; user: string; reason: "changed" | "removed" }
+export interface McpInvalidatedVault { vault_id: string; reason: string }
 export type McpAccessStatus = "active" | "partial" | "inactive";
 export type McpInactiveReason = "expired" | "locked" | "targets_changed" | "targets_removed" | "revoked";
 export interface McpSelection { targets: McpTarget[]; vaults: { id: string; name: string }[]; ticket: string }
@@ -19,12 +21,15 @@ export interface McpAccess {
   integration_id: string;
   remaining_seconds: number | null;
   approval_mode: McpApprovalMode;
+  target_approval_modes?: Record<string, McpApprovalMode>;
+  vault_scopes?: McpVaultScope[];
   max_timeout_ms: number;
   limits?: McpGrantLimits;
   targets: McpTarget[];
   status?: McpAccessStatus;
   inactive_reason?: McpInactiveReason | null;
   invalidated_targets?: McpInvalidatedTarget[];
+  invalidated_vaults?: McpInvalidatedVault[];
 }
 export interface McpStatus {
   enabled: boolean; port: number; endpoint: string; error: string | null; integrations: McpIntegration[];
@@ -37,7 +42,31 @@ export const mcpRotate = (id: string) => invoke<{ id: string; token: string }>("
 export const mcpDelete = (id: string) => invoke<void>("mcp_delete_integration", { id });
 export const mcpRename = (id: string, label: string) => invoke<void>("mcp_rename_integration", { id, label });
 export const mcpTargets = () => invoke<McpSelection>("mcp_targets");
-export const mcpGrant = (id: string, targets: McpTarget[], seconds: number | null, ticket: string, approvalMode: McpApprovalMode, maxTimeoutMs = 600000, limits: McpGrantLimits = DEFAULT_GRANT_LIMITS) => invoke<void>("mcp_grant", { id, targets: targets.map(({ vault_id, profile_id }) => ({ vault_id, profile_id })), seconds, ticket, approvalMode, maxTimeoutMs, limits });
+export const mcpGrant = (
+  id: string,
+  targets: McpTarget[],
+  seconds: number | null,
+  ticket: string,
+  approvalMode: McpApprovalMode,
+  maxTimeoutMs = 600000,
+  limits: McpGrantLimits = DEFAULT_GRANT_LIMITS,
+  targetApprovalModes?: Record<string, McpApprovalMode>,
+  vaultScopes?: McpVaultScope[],
+) =>
+  invoke<void>("mcp_grant", {
+    id,
+    targets: targets.map(({ vault_id, profile_id }) => ({ vault_id, profile_id })),
+    seconds,
+    ticket,
+    approvalMode,
+    maxTimeoutMs,
+    limits,
+    targetApprovalModes:
+      targetApprovalModes && Object.keys(targetApprovalModes).length
+        ? targetApprovalModes
+        : undefined,
+    vaultScopes: vaultScopes?.length ? vaultScopes : undefined,
+  });
 export const mcpLimits = () => invoke<McpAppLimits>("mcp_limits");
 export const mcpSetLimits = (limits: McpAppLimits) => invoke<void>("mcp_set_limits", { limits });
 export const mcpRevoke = (id: string | null = null) => invoke<void>("mcp_revoke", { id });

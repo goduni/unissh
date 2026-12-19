@@ -2101,8 +2101,11 @@ fn moved_vault_keeps_the_hosts_picked_for_an_mcp_integration() {
     let saved = |vault: &str, with_old_fp: bool| {
         let mut fps = serde_json::Map::new();
         fps.insert("[\"elsewhere\",\"web\"]".into(), serde_json::json!([9, 9]));
+        let mut vault_fps = serde_json::Map::new();
+        vault_fps.insert("elsewhere".into(), serde_json::json!([8, 8]));
         if with_old_fp {
             fps.insert(format!("[\"{vault}\",\"web\"]"), serde_json::json!([1, 2]));
+            vault_fps.insert(vault.into(), serde_json::json!([3, 4]));
         }
         serde_json::json!([{
             "integration_id": "it-1",
@@ -2115,7 +2118,16 @@ fn moved_vault_keeps_the_hosts_picked_for_an_mcp_integration() {
                 format!("[\"{vault}\",\"web\"]"): "tid-loc",
                 "[\"elsewhere\",\"web\"]": "tid-other",
             },
+            "target_approval_modes": {
+                format!("[\"{vault}\",\"web\"]"): "manual",
+                "[\"elsewhere\",\"web\"]": "trusted",
+            },
             "target_fingerprints": fps,
+            "vault_scopes": [
+                { "vault_id": vault, "approval_mode": "manual" },
+                { "vault_id": "elsewhere", "approval_mode": "trusted" },
+            ],
+            "vault_trust_fingerprints": vault_fps,
         }])
     };
     core.automation_access_save(&serde_json::to_vec(&saved("loc", true)).unwrap())

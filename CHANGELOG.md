@@ -34,11 +34,11 @@ starts with `0.`:
 
 ### Compatibility
 
-**Vault format: unchanged. Server protocol: unchanged.** Device-local `mcp.access.v1` adds optional backward-compatible fields (`target_ids`, `target_fingerprints`); existing saved consents continue to read unchanged.
+**Vault format: unchanged. Server protocol: unchanged.** Device-local `mcp.access.v1` adds optional backward-compatible fields (`target_ids`, `target_fingerprints`, `target_approval_modes`, `vault_scopes`, `vault_trust_fingerprints`); existing saved consents continue to read unchanged.
 
 ### Changed
 
-- **MCP grant stability & tool ergonomics:** Per-target security fingerprints keep MCP grants and live sessions alive across unrelated vault writes, preserve stable `target_id`s across lock/restart/re-grant, perform non-destructive grant updates when policy is not tightened, and migrate saved host selections across token rotation. `open_ssh_session` and `run_command` now default `wait_ms` to `10000`, treat `request_key` as optional, and allow omitting `session_id` on one-shot `run_command`.
+- **MCP grant stability, desktop UX & per-host policies:** Per-target security fingerprints keep MCP grants and live sessions alive across unrelated vault writes, preserve stable `target_id`s across lock/restart/re-grant, perform non-destructive grant updates when policy is not tightened, and migrate saved host selections across token rotation. Added per-host command approval overrides (`Manual`/`Trusted` within one integration), dynamic vault-level scopes (`All hosts in vault`) guarded by vault trust fingerprints, streamlined desktop MCP UI/UX (group/tag quick selection, inline rename, live token guide snippets, host context-menu quick access, sidebar badges, and one-click renew for expired grants). `open_ssh_session` and `run_command` now default `wait_ms` to `10000`, treat `request_key` as optional, and allow omitting `session_id` on one-shot `run_command`.
 
 ## [0.7.1] — 2026-10-31
 

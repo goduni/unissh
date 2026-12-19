@@ -326,6 +326,7 @@ pub struct TargetResult {
     pub target_id: String,
     pub alias: String,
     pub available: bool,
+    pub approval_mode: String,
     pub vault: String,
     pub groups: Vec<String>,
     pub tags: Vec<String>,

@@ -74,6 +74,18 @@ impl Executor for CoreExecutor {
     fn access_fingerprint(&self) -> Result<Vec<u8>> {
         self.core.automation_access_fingerprint().map_err(error)
     }
+    fn list_vault_targets(&self, vault_id: &str) -> Result<Vec<String>> {
+        let profiles = self
+            .core
+            .list_connections(vault_id.to_owned())
+            .map_err(error)?;
+        Ok(profiles.into_iter().map(|p| p.profile_id).collect())
+    }
+    fn vault_trust_fingerprint(&self, vault_id: &str) -> Result<Vec<u8>> {
+        self.core
+            .automation_vault_trust_fingerprint(vault_id)
+            .map_err(error)
+    }
     fn record(
         &self,
         target: &Target,
