@@ -340,6 +340,29 @@ pub async fn mcp_delete_integration(
         .delete(&id)
         .map_err(|e| ApiError::other(format!("Cannot remove MCP integration: {e}")))
 }
+#[tauri::command]
+pub async fn mcp_rename_integration(
+    state: State<'_, Arc<Controller>>,
+    id: String,
+    label: String,
+) -> ApiResult<()> {
+    let trimmed = label.trim().to_owned();
+    let _serial = state.running.lock().await;
+    state
+        .credentials()?
+        .rename(&id, trimmed.clone())
+        .map_err(|e| ApiError::other(format!("Cannot rename MCP integration: {e}")))?;
+    let broker = state.broker.clone();
+    if let Err(e) =
+        tauri::async_runtime::spawn_blocking(move || broker.rename_owner(&id, &trimmed)).await?
+    {
+        log::warn!(
+            "mcp: updating renamed integration label failed: {}",
+            e.message()
+        );
+    }
+    Ok(())
+}
 #[derive(Deserialize)]
 pub struct TargetRef {
     vault_id: String,
@@ -368,9 +391,8 @@ pub async fn mcp_grant(
     if !limits.is_valid() {
         return Err(ApiError::other("MCP access limits are out of range."));
     }
-    let serial = state.running.lock().await;
-    if serial.is_none() {
-        return Err(ApiError::other("Enable local MCP first."));
+    if targets.is_empty() || targets.len() > 64 || seconds == Some(0) {
+        return Err(ApiError::other("Select between 1 and 64 hosts."));
     }
     let record = state
         .credentials()?
@@ -378,6 +400,42 @@ pub async fn mcp_grant(
         .into_iter()
         .find(|i| i.id == id)
         .ok_or_else(|| ApiError::other("Integration is unavailable."))?;
+    let needs_start = state
+        .running
+        .lock()
+        .await
+        .as_ref()
+        .is_none_or(|r| r.task.inner().is_finished());
+    let ticket = if needs_start {
+        let broker = state.broker.clone();
+        let before = tauri::async_runtime::spawn_blocking(move || broker.grant_ticket())
+            .await?
+            .map_err(|e| ApiError::other(e.message()))?;
+        if before != ticket {
+            return Err(ApiError::other("Hosts changed. Select them again."));
+        }
+        let port = state.credentials()?.settings().1;
+        state.inner().enable(true, port).await?;
+        let broker = state.broker.clone();
+        let before_for_check = before;
+        tauri::async_runtime::spawn_blocking(move || {
+            broker.advance_ticket_after_suspend(&before_for_check)
+        })
+        .await?
+        .map_err(|e| {
+            log::debug!(
+                "mcp: picker ticket invalidated during auto-start: {}",
+                e.message()
+            );
+            ApiError::other("Hosts changed. Select them again.")
+        })?
+    } else {
+        ticket
+    };
+    let serial = state.running.lock().await;
+    if serial.as_ref().is_none_or(|r| r.task.inner().is_finished()) {
+        return Err(ApiError::other("Enable local MCP first."));
+    }
     let broker = state.broker.clone();
     tauri::async_runtime::spawn_blocking(move || {
         broker.grant_with_limits(
@@ -442,6 +500,16 @@ pub async fn mcp_approve(
         .map_err(|e| ApiError::other(e.message()))
 }
 #[tauri::command]
+pub async fn mcp_approve_and_trust(
+    state: State<'_, Arc<Controller>>,
+    run_id: String,
+) -> ApiResult<()> {
+    let broker = state.broker.clone();
+    tauri::async_runtime::spawn_blocking(move || broker.trust_and_approve(&run_id))
+        .await?
+        .map_err(|e| ApiError::other(e.message()))
+}
+#[tauri::command]
 pub async fn mcp_targets(state: State<'_, Arc<Controller>>) -> ApiResult<Value> {
     let core = state.core.clone();
     let broker = state.broker.clone();
@@ -451,8 +519,14 @@ pub async fn mcp_targets(state: State<'_, Arc<Controller>>) -> ApiResult<Value> 
         let mut vaults=Vec::new();
         for vault in core.list_vaults()? {
             vaults.push(json!({"id":vault.vault_id,"name":vault.name}));
+            let all_groups = core.list_groups(vault.vault_id.clone()).unwrap_or_default();
             for p in core.list_connections(vault.vault_id.clone())? {
-                targets.push(json!({"vault_id":vault.vault_id,"profile_id":p.profile_id,"label":p.label,"host":p.host,"port":p.port,"user":p.user}));
+                let groups: Vec<String> = all_groups
+                    .iter()
+                    .filter(|g| g.member_ids.iter().any(|m| m == &p.profile_id))
+                    .map(|g| g.label.clone())
+                    .collect();
+                targets.push(json!({"vault_id":vault.vault_id,"profile_id":p.profile_id,"label":p.label,"host":p.host,"port":p.port,"user":p.user,"tags":p.tags,"groups":groups}));
             }
         }
         if broker.grant_ticket().map_err(|e| ApiError::other(e.message()))? != ticket {

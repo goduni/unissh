@@ -396,6 +396,25 @@ impl Broker {
         serde_json::to_string(&(generation, revision)).map_err(|_| ToolError::GrantExpired)
     }
 
+    /// Validates that `previous_ticket` stayed current across a single expected
+    /// native `suspend()`/`resume()` cycle (for example, auto-starting the local
+    /// MCP server during grant submission) and returns the updated ticket.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "ToolError is the fixed MCP wire error set and carries no source by design"
+    )]
+    pub fn advance_ticket_after_suspend(&self, previous_ticket: &str) -> Result<String> {
+        let (prev_gen, prev_rev): (u64, [u64; 2]) =
+            serde_json::from_str(previous_ticket).map_err(|_| ToolError::GrantExpired)?;
+        let expected_gen = prev_gen.checked_add(1).ok_or(ToolError::GrantExpired)?;
+        let current_gen = self.revocation_epoch.load(Ordering::SeqCst);
+        let current_rev = self.executor.revision()?;
+        if current_gen != expected_gen || current_rev != prev_rev {
+            return Err(ToolError::GrantExpired);
+        }
+        serde_json::to_string(&(current_gen, current_rev)).map_err(|_| ToolError::GrantExpired)
+    }
+
     /// Trusted native API only. Granting again replaces, rather than widens, a grant.
     pub fn grant(
         &self,
@@ -1590,6 +1609,22 @@ impl Broker {
     /// allowed; errors when the approval has expired or the grant no longer covers it.
     pub fn approve(self: &Arc<Self>, run_id: &str, allowed: bool) -> Result<()> {
         self.start_run(run_id, allowed, ApprovalMode::Manual)
+    }
+
+    /// Native-only shortcut: approves the reviewed command and switches the
+    /// integration's grant to `Trusted` so subsequent commands run without prompts.
+    pub fn trust_and_approve(self: &Arc<Self>, run_id: &str) -> Result<()> {
+        let (owner, epoch) = {
+            let state = lock(&self.state);
+            let run = state.runs.get(run_id).ok_or(ToolError::ApprovalExpired)?;
+            let out = (run.owner.clone(), run.epoch.clone());
+            drop(state);
+            out
+        };
+        self.approve(run_id, true)?;
+        self.promote_to_trusted(&owner, &epoch)?;
+        log::info!("MCP grant promoted to trusted via approval: integration={owner}");
+        Ok(())
     }
 
     #[expect(

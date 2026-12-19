@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionSnippet, MCP_CLIENTS } from "./connections";
+import { connectionSnippet, inferMcpClient, MCP_CLIENTS } from "./connections";
 
 const endpoint = "http://127.0.0.1:54321/mcp";
 
@@ -9,6 +9,23 @@ describe("MCP connection instructions", () => {
       expect(connectionSnippet(client, endpoint)).toContain(endpoint);
       expect(connectionSnippet(client, endpoint)).toContain("Bearer <TOKEN>");
     }
+  });
+
+  it("interpolates an explicit one-time token when provided", () => {
+    const token = "unissh_mcp_testToken123";
+    for (const client of MCP_CLIENTS) {
+      const snippet = connectionSnippet(client, endpoint, "1", token);
+      expect(snippet).toContain(`Bearer ${token}`);
+      expect(snippet).not.toContain("<TOKEN>");
+    }
+  });
+
+  it("infers the matching client preset from integration label", () => {
+    expect(inferMcpClient("Claude Code")).toBe("claude");
+    expect(inferMcpClient("Codex CLI")).toBe("codex");
+    expect(inferMcpClient("OpenCode")).toBe("opencode");
+    expect(inferMcpClient("Cursor IDE")).toBe("cursor");
+    expect(inferMcpClient("Custom Agent")).toBe("claude");
   });
 
   it("uses each client's HTTP configuration shape and disables OAuth for OpenCode", () => {

@@ -251,6 +251,68 @@ impl Broker {
         Ok(())
     }
 
+    /// Native rename: updates the display label on live and saved access
+    /// without interrupting sessions or changing permissions.
+    pub fn rename_owner(&self, owner: &str, new_label: &str) -> Result<()> {
+        let _admission = self
+            .admission
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(grant) = lock(&self.state).grants.get_mut(owner) {
+            grant.label = new_label.into();
+        }
+        let mut saved = self.executor.load_access()?;
+        let mut changed = false;
+        for consent in &mut saved {
+            if consent.integration_id == owner {
+                consent.label = new_label.into();
+                changed = true;
+            }
+        }
+        if changed {
+            self.executor.save_access(&saved)?;
+        }
+        Ok(())
+    }
+
+    /// Native promotion: switches an existing active grant and its saved
+    /// consent from `Manual` to `Trusted` without tearing down live sessions.
+    pub(super) fn promote_to_trusted(&self, owner: &str, expected_epoch: &str) -> Result<()> {
+        let _admission = self
+            .admission
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let still_live = lock(&self.state).grants.get(owner).is_some_and(|g| {
+            g.epoch == expected_epoch && g.until.is_none_or(|until| Instant::now() < until)
+        });
+        if !still_live {
+            return Err(ToolError::GrantExpired);
+        }
+        let mut saved = self.executor.load_access()?;
+        let mut new_sig = None;
+        for consent in &mut saved {
+            if consent.integration_id == owner {
+                consent.approval_mode = ApprovalMode::Trusted;
+                new_sig = Some(consent.signature());
+            }
+        }
+        if new_sig.is_some() {
+            self.executor.save_access(&saved)?;
+        }
+        let mut state = lock(&self.state);
+        if let Some(grant) = state.grants.get_mut(owner) {
+            if grant.epoch != expected_epoch {
+                return Err(ToolError::GrantExpired);
+            }
+            grant.approval_mode = ApprovalMode::Trusted;
+            if let Some(sig) = new_sig {
+                grant.consent_sig = sig;
+            }
+        }
+        drop(state);
+        Ok(())
+    }
+
     /// Native lock/sleep/exit stops execution without deleting the user's choices.
     pub fn suspend(&self) {
         let _admission = self

@@ -16,6 +16,9 @@ import { useIsMobile, useNarrow } from "@/store/responsive";
 import { useCtx } from "@/store/ctx";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import * as api from "@/bridge/api";
+import * as mcpApi from "@/bridge/mcp";
+import { isDesktopOs } from "@/bridge/platform";
+import { refreshMcp, useMcp } from "@/store/mcp";
 import { profileAuthKind, apiErrorMessage } from "@/bridge/types";
 import type { ConnectionProfile, ServerGroup } from "@/bridge/types";
 import { useTranslation, tDyn } from "@/i18n";
@@ -1394,10 +1397,13 @@ export function ViewHosts() {
   const addHostsToGroup = useApp((s) => s.addHostsToGroup);
   const removeHostsFromGroup = useApp((s) => s.removeHostsFromGroup);
   const setGroupsModal = useApp((s) => s.setGroupsModal);
-  // Right-click menu on a host card/row. `sub` = the group picker page: the shared
-  // ContextMenu is a flat list, so "Add to group" swaps the items in place (its
-  // row handler closes-then-clicks, and the batched setMenu wins over onClose).
-  const [menu, setMenu] = useState<{ x: number; y: number; id: string; sub: boolean } | null>(null);
+  // Right-click menu on a host card/row. `sub` = the submenu page ("groups" or "mcp"):
+  // ContextMenu is a flat list, so submenus swap items in place (its row handler
+  // closes-then-clicks, and the batched setMenu wins over onClose).
+  const [menu, setMenu] = useState<{ x: number; y: number; id: string; sub: null | "groups" | "mcp" } | null>(null);
+  const vaultId = useApp((s) => s.vaultId);
+  const mcpStatus = useMcp((s) => s.status);
+  const mcpBusyRef = useRef(false);
   // When the sidebar selects a GROUP, hostFilter holds a groupId (not a tag), so
   // none of the tag chips highlight — surface the active group as its own visible,
   // dismissable scope token so the filter is never invisible.
@@ -2546,7 +2552,7 @@ export function ViewHosts() {
                   onSftp={() => void ctx.connectSftp(h)}
                   onMenu={(e) => {
                     e.preventDefault();
-                    setMenu({ x: e.clientX, y: e.clientY, id: h.profileId, sub: false });
+                    setMenu({ x: e.clientX, y: e.clientY, id: h.profileId, sub: null });
                   }}
                   draggable={canDragHosts}
                   onDragStart={(e) => beginHostDrag(h.profileId, e)}
@@ -2571,7 +2577,7 @@ export function ViewHosts() {
                   onConnect={() => ctx.connect(h)}
                   onMenu={(e) => {
                     e.preventDefault();
-                    setMenu({ x: e.clientX, y: e.clientY, id: h.profileId, sub: false });
+                    setMenu({ x: e.clientX, y: e.clientY, id: h.profileId, sub: null });
                   }}
                   draggable={canDragHosts}
                   onDragStart={(e) => beginHostDrag(h.profileId, e)}
@@ -2823,47 +2829,161 @@ export function ViewHosts() {
               );
           void op.catch((e) => ctx.toast(apiErrorMessage(e), "err"));
         };
-        const items: MenuItem[] = menu.sub
-          ? [
-              { icon: "cl", label: t("common.back"), onClick: () => setMenu({ ...menu, sub: false }) },
-              // ✓ = already a member; clicking toggles (bulk-bar semantics: a host
-              // may sit in several groups, so this adds/removes, never moves).
-              ...groups.map((g): MenuItem => {
-                const member = g.memberIds.includes(mh.profileId);
-                return {
-                  icon: member ? "check" : "folder",
-                  label: g.label,
-                  onClick: () => toggleGroup(g, member),
-                };
+        const toggleMcpAccess = (integration: mcpApi.McpIntegration) => {
+          if (!vaultId || mcpBusyRef.current) return;
+          mcpBusyRef.current = true;
+          void (async () => {
+            let freshStatus = await mcpApi.mcpStatus();
+            useMcp.setState({ status: freshStatus, failed: false });
+            let savedAccess = freshStatus.activity.saved_access?.find(
+              (g) => g.integration_id === integration.id,
+            );
+            if (!freshStatus.enabled && savedAccess) {
+              await mcpApi.mcpEnable(true, freshStatus.port);
+              freshStatus = await mcpApi.mcpStatus();
+              useMcp.setState({ status: freshStatus, failed: false });
+              savedAccess = freshStatus.activity.saved_access?.find(
+                (g) => g.integration_id === integration.id,
+              );
+            }
+            const currentGrant = freshStatus.activity.grants.find(
+              (g) => g.integration_id === integration.id,
+            );
+            const hasSavedConfig = Boolean(savedAccess && savedAccess.targets.length > 0);
+            if ((!currentGrant && hasSavedConfig) || savedAccess?.status === "partial") {
+              ctx.toast(t("mcp.savedAccessInactive"), "err");
+              ctx.go("mcp");
+              return;
+            }
+            const selection = await mcpApi.mcpTargets();
+            const currentTargets = currentGrant?.targets ?? [];
+            const hasHost = currentTargets.some(
+              (tgt) => tgt.vault_id === vaultId && tgt.profile_id === mh.profileId,
+            );
+            const nextKeys = new Set(
+              currentTargets.map((tgt) => JSON.stringify([tgt.vault_id, tgt.profile_id])),
+            );
+            const selfKey = JSON.stringify([vaultId, mh.profileId]);
+            if (hasHost) nextKeys.delete(selfKey);
+            else nextKeys.add(selfKey);
+            const nextTargets = selection.targets.filter((tgt) =>
+              nextKeys.has(JSON.stringify([tgt.vault_id, tgt.profile_id])),
+            );
+            if (nextTargets.length > 64) {
+              ctx.toast(t("mcp.tooManyHosts"), "err");
+              return;
+            }
+            if (!nextTargets.length) {
+              await mcpApi.mcpRevoke(integration.id);
+              await refreshMcp();
+              ctx.toast(t("mcp.hostMenuRevoked", { name: integration.label }), "ok");
+              return;
+            }
+            const remaining =
+              currentGrant?.remaining_seconds === undefined
+                ? null
+                : currentGrant.remaining_seconds === null
+                  ? null
+                  : currentGrant.remaining_seconds > 0
+                    ? currentGrant.remaining_seconds
+                    : 8 * 3600;
+            await mcpApi.mcpGrant(
+              integration.id,
+              nextTargets,
+              remaining,
+              selection.ticket,
+              currentGrant?.approval_mode ?? "manual",
+              currentGrant?.max_timeout_ms ?? 600000,
+              currentGrant?.limits ?? mcpApi.DEFAULT_GRANT_LIMITS,
+            );
+            await refreshMcp();
+            ctx.toast(
+              t(hasHost ? "mcp.hostMenuRemoved" : "mcp.hostMenuGranted", {
+                name: integration.label,
               }),
-              {
-                icon: "sliders",
-                label: t("hosts.menu.manageGroups"),
-                onClick: () => setGroupsModal(true),
-              },
-            ]
-          : [
-              { icon: "terminal", label: t("hosts.connect"), onClick: () => ctx.connect(mh) },
-              { icon: "folders", label: t("nav.sftp"), onClick: () => void ctx.connectSftp(mh) },
-              {
-                icon: "copy",
-                label: t("hosts.menu.copyAddress"),
-                // Dragging a card is what took the old way of getting this out
-                // of the screen — you cannot select text on a `draggable`
-                // element. This is better than what it replaces: it works in the
-                // row layout too, where the address is ellipsised, and it does
-                // not depend on hitting 12px of mono type with the pointer.
-                onClick: () =>
-                  void writeText(hostAddress(mh))
-                    .then(() => ctx.toast(t("hosts.addressCopied"), "ok"))
-                    .catch((e) => ctx.toast(apiErrorMessage(e), "err")),
-              },
-              {
-                icon: "folder",
-                label: t("hosts.menu.addToGroup"),
-                onClick: () => setMenu({ ...menu, sub: true }),
-              },
-            ];
+              "ok",
+            );
+          })()
+            .catch((e) => ctx.toast(apiErrorMessage(e), "err"))
+            .finally(() => {
+              mcpBusyRef.current = false;
+            });
+        };
+        const items: MenuItem[] =
+          menu.sub === "groups"
+            ? [
+                { icon: "cl", label: t("common.back"), onClick: () => setMenu({ ...menu, sub: null }) },
+                // ✓ = already a member; clicking toggles (bulk-bar semantics: a host
+                // may sit in several groups, so this adds/removes, never moves).
+                ...groups.map((g): MenuItem => {
+                  const member = g.memberIds.includes(mh.profileId);
+                  return {
+                    icon: member ? "check" : "folder",
+                    label: g.label,
+                    onClick: () => toggleGroup(g, member),
+                  };
+                }),
+                {
+                  icon: "sliders",
+                  label: t("hosts.menu.manageGroups"),
+                  onClick: () => setGroupsModal(true),
+                },
+              ]
+            : menu.sub === "mcp"
+              ? [
+                  { icon: "cl", label: t("common.back"), onClick: () => setMenu({ ...menu, sub: null }) },
+                  ...(mcpStatus?.integrations.map((integration): MenuItem => {
+                    const granted = mcpStatus.activity.grants
+                      .find((g) => g.integration_id === integration.id)
+                      ?.targets.some(
+                        (tgt) => tgt.vault_id === vaultId && tgt.profile_id === mh.profileId,
+                      );
+                    return {
+                      icon: granted ? "check" : "link",
+                      label: integration.label,
+                      onClick: () => toggleMcpAccess(integration),
+                    };
+                  }) ?? []),
+                  {
+                    icon: "sliders",
+                    label: t("mcp.openMcpSettings"),
+                    onClick: () => ctx.go("mcp"),
+                  },
+                ]
+              : [
+                  { icon: "terminal", label: t("hosts.connect"), onClick: () => ctx.connect(mh) },
+                  { icon: "folders", label: t("nav.sftp"), onClick: () => void ctx.connectSftp(mh) },
+                  {
+                    icon: "copy",
+                    label: t("hosts.menu.copyAddress"),
+                    // Dragging a card is what took the old way of getting this out
+                    // of the screen — you cannot select text on a `draggable`
+                    // element. This is better than what it replaces: it works in the
+                    // row layout too, where the address is ellipsised, and it does
+                    // not depend on hitting 12px of mono type with the pointer.
+                    onClick: () =>
+                      void writeText(hostAddress(mh))
+                        .then(() => ctx.toast(t("hosts.addressCopied"), "ok"))
+                        .catch((e) => ctx.toast(apiErrorMessage(e), "err")),
+                  },
+                  {
+                    icon: "folder",
+                    label: t("hosts.menu.addToGroup"),
+                    onClick: () => setMenu({ ...menu, sub: "groups" }),
+                  },
+                  ...(isDesktopOs()
+                    ? [
+                        {
+                          icon: "link" as const,
+                          label: t("mcp.hostMenu"),
+                          onClick: () => {
+                            void refreshMcp();
+                            setMenu({ ...menu, sub: "mcp" });
+                          },
+                        },
+                      ]
+                    : []),
+                ];
         return (
           <ContextMenu
             x={menu.x}
