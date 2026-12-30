@@ -34,11 +34,33 @@ starts with `0.`:
 
 ### Compatibility
 
-**Vault format: unchanged. Server protocol: unchanged.** Device-local `mcp.access.v1` adds optional backward-compatible fields (`target_ids`, `target_fingerprints`, `target_approval_modes`, `vault_scopes`, `vault_trust_fingerprints`); existing saved consents continue to read unchanged.
+**Vault format: unchanged. Server protocol: unchanged.**
+
+## [0.7.2] — 2026-12-30
+
+### Added
+
+- Language selector (`English` / `Русский`) is now available on initial setup,
+  recovery and unlock before entering credentials. Explicit user choices are
+  preserved across delayed OS locale detection and saved for subsequent launches.
 
 ### Changed
 
 - **MCP grant stability, desktop UX & per-host policies:** Per-target security fingerprints keep MCP grants and live sessions alive across unrelated vault writes, preserve stable `target_id`s across lock/restart/re-grant, perform non-destructive grant updates when policy is not tightened, and migrate saved host selections across token rotation. Added per-host command approval overrides (`Manual`/`Trusted` within one integration), dynamic vault-level scopes (`All hosts in vault`) guarded by vault trust fingerprints, streamlined desktop MCP UI/UX (group/tag quick selection, inline rename, live token guide snippets, host context-menu quick access, sidebar badges, and one-click renew for expired grants). `open_ssh_session` and `run_command` now default `wait_ms` to `10000`, treat `request_key` as optional, and allow omitting `session_id` on one-shot `run_command`.
+
+### Fixed
+
+- Updated `zbus` across workspace and client lockfiles and moved Linux desktop
+  keychain storage to `secret-service 5.2` (`rt-async-io-crypto-rust`), resolving
+  `RUSTSEC-2026-0740` / `RUSTSEC-2026-0724` and refreshing yanked `field-offset`
+  while preserving existing Secret Service entries, attributes and `keyutils`
+  carry-over.
+- Refreshed the Secrets → Identities tab counter immediately after adding or
+  deleting an identity.
+
+### Compatibility
+
+**Vault format: unchanged. Server protocol: unchanged.** Device-local `mcp.access.v1` adds optional backward-compatible fields (`target_ids`, `target_fingerprints`, `target_approval_modes`, `vault_scopes`, `vault_trust_fingerprints`); existing saved consents continue to read unchanged. Linux Secret Service entries keep the same attributes and format; existing saved Secret Keys and cloud refresh tokens remain readable without re-entry.
 
 ## [0.7.1] — 2026-10-31
 
