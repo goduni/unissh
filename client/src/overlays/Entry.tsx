@@ -26,8 +26,46 @@ import * as api from "@/bridge/api";
 import { readSecretKeyOnce, rememberSecretKey } from "@/bridge/secretKey";
 import { logWarn } from "@/bridge/log";
 import { apiErrorMessage, type PairingPayload } from "@/bridge/types";
-import { useTranslation, Trans } from "@/i18n";
+import { currentLang, LANG_LABELS, LANGS, setLang, useTranslation, Trans } from "@/i18n";
 import { exportPath } from "@/support/paths";
+
+function EntryLanguage() {
+  const p = usePalette();
+  const { t } = useTranslation();
+  return (
+    <div
+      role="group"
+      aria-label={t("settings.languageLabel")}
+      style={{ display: "flex", justifyContent: "center", flexWrap: "wrap", gap: rem(4), marginBottom: rem(16) }}
+    >
+      {LANGS.map((lang) => {
+        const active = currentLang() === lang;
+        return (
+          <button
+            key={lang}
+            type="button"
+            lang={lang}
+            aria-pressed={active}
+            onClick={() => setLang(lang)}
+            style={{
+              minHeight: 44,
+              padding: `0 ${rem(14)}`,
+              font: "inherit",
+              fontWeight: active ? 700 : 500,
+              color: active ? p.accentText : p.txt2,
+              background: active ? p.bg3 : "transparent",
+              border: `1px solid ${active ? p.line2 : "transparent"}`,
+              borderRadius: 10,
+              cursor: "pointer",
+            }}
+          >
+            {LANG_LABELS[lang]}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 function Modal({ children, w = 460 }: { children: React.ReactNode; w?: number }) {
   const p = usePalette();
@@ -128,6 +166,7 @@ function Modal({ children, w = 460 }: { children: React.ReactNode; w?: number })
           boxShadow: p.shadow,
         }}
       >
+        <EntryLanguage />
         {children}
       </div>
     </div>

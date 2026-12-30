@@ -19,6 +19,9 @@ export const LANG_LABELS: Record<Lang, string> = { ru: "Русский", en: "En
 
 const LS_KEY = "unissh.lang";
 
+// Keep an in-session choice authoritative even when storage is disabled.
+let explicitlyChosen = false;
+
 function lsGet(): Lang | null {
   try {
     const v = localStorage.getItem(LS_KEY);
@@ -59,6 +62,7 @@ export function currentLang(): Lang {
 
 /** Explicit user choice — persists and wins over system detection. */
 export function setLang(l: Lang) {
+  explicitlyChosen = true;
   i18n.changeLanguage(l);
   try {
     localStorage.setItem(LS_KEY, l);
@@ -78,12 +82,14 @@ export function setLang(l: Lang) {
  * does NOT persist, so it keeps tracking the system until the user picks.
  */
 export async function refineLangFromSystem(): Promise<void> {
-  if (lsGet()) return; // explicit preference wins
+  if (explicitlyChosen || lsGet()) return; // explicit preference wins
   try {
     const loc = await locale();
-    const want: Lang = loc?.toLowerCase().startsWith("ru") ? "ru" : "en";
+    if (explicitlyChosen || lsGet()) return; // a click may have won while awaiting locale()
+    const want = loc?.toLowerCase().split(/[-_]/, 1)[0];
+    if (want !== "ru" && want !== "en") return; // keep the browser guess
     if (want !== currentLang()) {
-      await i18n.changeLanguage(want);
+      i18n.changeLanguage(want);
       try {
         document.documentElement.lang = want;
       } catch {
