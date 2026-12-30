@@ -1,7 +1,7 @@
 {
   "name": "unissh-client",
   "private": true,
-  "version": "0.7.1",
+  "version": "0.7.2",
   "type": "module",
   "description": "UniSSH — cross-platform SSH client (Tauri v2 + React)",
   "scripts": {

@@ -1,8 +1,8 @@
 # Upgrading UniSSH
 
 Read the **Compatibility** and any **Breaking changes** entries in the
-[changelog](../CHANGELOG.md#071--2026-10-31) before upgrading. The changes in
-0.7.1 preserve the vault format, AAD encodings and encrypted-sync
+[changelog](../CHANGELOG.md#072--2026-12-30) before upgrading. The changes in
+0.7.2 preserve the vault format, AAD encodings and encrypted-sync
 protocol; no vault conversion is required.
 
 **Upgrading from 0.6.x or older?** Also read the
