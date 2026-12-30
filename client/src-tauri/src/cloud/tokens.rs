@@ -25,7 +25,7 @@ const LEGACY_ACCOUNT: &str = "cloud-refresh-token";
 
 #[cfg(native_keychain)]
 pub fn save_refresh(server_id: &str, token: &str) -> Result<(), String> {
-    keyring::Entry::new(SERVICE, &account(server_id))
+    crate::keychain::Entry::new(SERVICE, &account(server_id))
         .map_err(|e| e.to_string())?
         .set_password(token)
         .map_err(|e| e.to_string())
@@ -36,7 +36,7 @@ pub fn save_refresh(server_id: &str, token: &str) -> Result<(), String> {
 /// a refresh token an older build wrote there is promoted on the way past.
 #[cfg(native_keychain)]
 fn read_account(user: &str) -> Option<String> {
-    if let Ok(entry) = keyring::Entry::new(SERVICE, user) {
+    if let Ok(entry) = crate::keychain::Entry::new(SERVICE, user) {
         if let Ok(token) = entry.get_password() {
             return Some(token);
         }
@@ -77,7 +77,7 @@ pub fn delete_refresh(server_id: &str) -> Result<(), String> {
 #[cfg(native_keychain)]
 fn delete_account(user: &str) -> Result<(), String> {
     crate::keychain::purge_keyutils(user);
-    let entry = keyring::Entry::new(SERVICE, user).map_err(|e| e.to_string())?;
+    let entry = crate::keychain::Entry::new(SERVICE, user).map_err(|e| e.to_string())?;
     match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),

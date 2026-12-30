@@ -3,25 +3,128 @@ name: Issues/PRs Notifier
 on:
   issues:
     types: [opened, reopened]
-  pull_request_target:
-    types: [opened, reopened]
+  workflow_run:
+    workflows: ["PR notification event"]
+    types: [completed]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.workflow_run.id }}
   cancel-in-progress: true
 
-permissions:
-  issues: read
-  pull-requests: read
+permissions: {}
 
 jobs:
-  notify:
-    name: Telegram notification
+  render:
+    if: >-
+      github.event_name == 'issues' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.run_attempt == 1)
     runs-on: ubuntu-latest
+    permissions:
+      issues: read
+      pull-requests: read
+    outputs:
+      message: ${{ steps.relator.outputs.message }}
     steps:
-      - name: Send Telegram notification for new issue or pull request
-        uses: reagento/relator@879d895c8d7f44cfe7471bda4f5449c233e6f986 # v1.7.1
+      - name: Fetch GitHub HTML and verify the PR signal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == issues ]]; then
+            path="issues/$(jq -er '.issue.number' "$GITHUB_EVENT_PATH")"
+          else
+            number=$(jq -er '.workflow_run.display_title | capture("^PR #(?<n>[1-9][0-9]*)$").n' "$GITHUB_EVENT_PATH")
+            path="pulls/$number"
+          fi
+          gh api -H 'Accept: application/vnd.github.v3.html+json' "repos/$GITHUB_REPOSITORY/$path" > event.json
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            jq -e --slurpfile event "$GITHUB_EVENT_PATH" '
+              $event[0].workflow_run as $run |
+              .head.repo.id != null and .head.repo.id == $run.head_repository.id and
+              .head.ref == $run.head_branch
+            ' event.json > /dev/null
+          fi
+
+      # Only fetch the pinned renderer. Never check out PR code or consume PR artifacts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          tg-bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          tg-chat-id: ${{ vars.TELEGRAM_CHAT_ID }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: reagento/relator
+          ref: 879d895c8d7f44cfe7471bda4f5449c233e6f986 # v1.7.1
+          path: relator
+          persist-credentials: false
+      - name: Install renderer dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/renderer"
+          "$RUNNER_TEMP/renderer/bin/python" -m pip install -r relator/requirements.txt
+          echo "$RUNNER_TEMP/renderer/bin" >> "$GITHUB_PATH"
+      - name: Render with Relator without Telegram credentials
+        id: relator
+        working-directory: relator
+        shell: python
+        run: |
+          import json, os, sys
+          from unittest.mock import patch
+          sys.path.insert(0, os.getcwd())
+          from notifier.application.interactors import SendIssue, SendPR
+          from notifier.application.services import RenderService
+          from notifier.infrastructure.github_gateway import GithubGateway
+          from notifier.infrastructure import telegram_gateway as tg
+
+          # Keep Relator's parsing, templates, entities and long-body fallback.
+          # Replace only its two network calls with local input and output.
+          handler = SendIssue if os.environ["GITHUB_EVENT_NAME"] == "issues" else SendPR
+          with open("../event.json") as source, patch("requests.get") as fetch, patch.object(tg, "send_webhook") as send:
+              fetch.return_value.json.return_value = json.load(source)
+              handler(GithubGateway("", ""), [tg.TelegramGateway("", "", 1)],
+                      RenderService(custom_labels=[], join_input_with_list=False)).handler()
+              send.assert_called_once()
+              payload = send.call_args.kwargs["payload"]
+          message = json.dumps({k: payload[k] for k in ("text", "entities")}, separators=(",", ":"))
+          if len(message) > 100000:
+              raise SystemExit("Oversized notification")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("message=" + message, file=output)
+
+  deliver:
+    needs: render
+    runs-on: ubuntu-latest
+    # Fresh runner, no checkout or dependencies. The renderer cannot choose a recipient.
+    steps:
+      - name: Validate formatting and send to Telegram
+        env:
+          MESSAGE: ${{ needs.render.outputs.message }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID }}
+        shell: python
+        run: |
+          import json, os, urllib.request
+          message = json.loads(os.environ["MESSAGE"])
+          if not isinstance(message, dict) or set(message) != {"text", "entities"}:
+              raise SystemExit("Unexpected message fields")
+          text, entities = message["text"], message["entities"]
+          if not isinstance(text, str) or not 1 <= len(text) <= 4096 or not isinstance(entities, list):
+              raise SystemExit("Invalid notification")
+          size = len(text.encode("utf-16-le")) // 2
+          styles = {"bold", "italic", "underline", "strikethrough", "spoiler", "code", "pre",
+                    "blockquote", "expandable_blockquote", "text_link"}
+          for entity in entities:
+              kind = entity["type"]
+              keys = {"type", "offset", "length"}
+              if kind == "text_link":
+                  keys.add("url")
+                  if not entity["url"].startswith(("https://", "http://")):
+                      raise SystemExit("Invalid link")
+              start, length = entity["offset"], entity["length"]
+              if (kind not in styles or set(entity) != keys or type(start) is not int or
+                      type(length) is not int or start < 0 or length <= 0 or start + length > size):
+                  raise SystemExit("Invalid Telegram entity")
+          message.update(chat_id=os.environ["TELEGRAM_CHAT_ID"], disable_web_page_preview=True)
+          url = f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage"
+          try:
+              request = urllib.request.Request(url, json.dumps(message).encode(), {"Content-Type": "application/json"})
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  if not json.load(response)["ok"]:
+                      raise SystemExit("Telegram rejected the message")
+          except Exception:
+              raise SystemExit("Telegram delivery failed") from None

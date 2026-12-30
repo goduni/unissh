@@ -1,0 +1,13 @@
+name: PR notification event
+# workflow_run.pull_requests may be empty for forks.
+run-name: "PR #${{ github.event.number }}"
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions: {}
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR opened or reopened"
