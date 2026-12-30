@@ -19,6 +19,13 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(all(native_keychain, not(target_os = "linux")))]
+pub(crate) use keyring::Entry;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::Entry;
+
 use crate::error::{ApiError, ApiResult};
 
 #[cfg(native_keychain)]
@@ -27,8 +34,8 @@ const SERVICE: &str = "me.goduni.unissh";
 const ACCOUNT: &str = "secret-key";
 
 #[cfg(native_keychain)]
-fn ks_entry() -> Result<keyring::Entry, ApiError> {
-    keyring::Entry::new(SERVICE, ACCOUNT).map_err(ApiError::other)
+fn ks_entry() -> Result<Entry, ApiError> {
+    Entry::new(SERVICE, ACCOUNT).map_err(ApiError::other)
 }
 
 /// Run a keychain call off the main thread. See the module note.
@@ -168,7 +175,7 @@ pub(crate) fn carry_over_from_keyutils(account: &str) -> Option<String> {
     let old =
         keyring::keyutils::KeyutilsCredential::new_with_target(None, SERVICE, account).ok()?;
     let value = old.get_password().ok()?;
-    if keyring::Entry::new(SERVICE, account).is_ok_and(|e| e.set_password(&value).is_ok()) {
+    if Entry::new(SERVICE, account).is_ok_and(|e| e.set_password(&value).is_ok()) {
         log::info!("keychain: moved {account} from keyutils to the Secret Service");
         purge_keyutils_entry(&old, account);
     }
