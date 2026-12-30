@@ -3,11 +3,12 @@ name: Issues/PRs Notifier
 on:
   issues:
     types: [opened, reopened]
-  pull_request_target:
-    types: [opened, reopened]
+  workflow_run:
+    workflows: ["PR notification event"]
+    types: [completed]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.workflow_run.id }}
   cancel-in-progress: true
 
 permissions:
@@ -16,12 +17,59 @@ permissions:
 
 jobs:
   notify:
+    if: github.event_name == 'issues'
     name: Telegram notification
     runs-on: ubuntu-latest
     steps:
-      - name: Send Telegram notification for new issue or pull request
+      - name: Send Telegram notification for new issue
         uses: reagento/relator@879d895c8d7f44cfe7471bda4f5449c233e6f986 # v1.7.1
         with:
           tg-bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           tg-chat-id: ${{ vars.TELEGRAM_CHAT_ID }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  notify-pr:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      # No checkout, artifacts or caches. Treat the signal as untrusted.
+      - name: Verify the PR against GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(jq -er '.workflow_run.display_title | capture("^PR #(?<n>[1-9][0-9]*)$").n' "$GITHUB_EVENT_PATH")
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$number" > pr.json
+          jq -e --slurpfile event "$GITHUB_EVENT_PATH" '
+            $event[0].workflow_run as $run |
+            .head.repo.id != null and .head.repo.id == $run.head_repository.id and
+            .head.ref == $run.head_branch
+          ' pr.json > /dev/null
+
+      # Relator expects an issue or pull_request payload, absent on workflow_run.
+      - name: Send PR notification to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID }}
+        shell: python
+        run: |
+          import json, os, urllib.request
+          with open("pr.json") as source:
+              pr = json.load(source)
+          message = {
+              "chat_id": os.environ["TELEGRAM_CHAT_ID"],
+              "text": f"PR #{pr['number']} by @{pr['user']['login']}\n{pr['title']}\n{pr['html_url']}",
+              "link_preview_options": {"is_disabled": True},
+          }
+          url = f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage"
+          try:
+              request = urllib.request.Request(url, json.dumps(message).encode(), {"Content-Type": "application/json"})
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  if not json.load(response)["ok"]:
+                      raise SystemExit("Telegram rejected the message")
+          except Exception:
+              raise SystemExit("Telegram delivery failed") from None
