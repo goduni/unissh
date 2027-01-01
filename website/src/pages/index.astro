@@ -7,6 +7,18 @@ import SiteHeader from '../components/SiteHeader.astro';
 import AppWindow from '../components/AppWindow.astro';
 import FeatureRail from '../components/FeatureRail.astro';
 import SiteFooter from '../components/SiteFooter.astro';
+import {
+  SITE_URL,
+  SITE_NAME,
+  SITE_DESCRIPTION,
+  OG_IMAGE_URL,
+  OG_IMAGE_WIDTH,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_ALT,
+  EXTERNAL_LINKS,
+  LANDING_FAQ,
+  buildLandingJsonLd,
+} from '../lib/seo';
 
 const base = import.meta.env.BASE_URL; // '/' on the unissh.dev custom domain
 const withBase = (p: string) => `${base}${p.replace(/^\//, '')}`;
@@ -15,21 +27,137 @@ const withBase = (p: string) => `${base}${p.replace(/^\//, '')}`;
 const overviewHref = withBase('overview/introduction/');
 const installHref = withBase('overview/install/');
 const quickstartHref = withBase('overview/quickstart/');
+const cliHref = withBase('overview/cli/');
+const mcpHref = withBase('overview/mcp/');
+const compareHref = withBase('overview/why-unissh/');
+const faqHref = withBase('overview/faq/');
 const archHref = withBase('architecture/system-overview/');
 const securityHref = withBase('architecture/zero-knowledge-model/');
+const cryptoHref = withBase('architecture/crypto-and-keys/');
 const cratesHref = withBase('components/crates/');
 const serverDocHref = withBase('components/server/');
 const deployHref = withBase('operations/deploy/');
 const supportHref = withBase('support/');
+const llmsHref = withBase('llms.txt');
 
-// External links.
-const githubHref = 'https://github.com/goduni/unissh';
-const githubReleases = 'https://github.com/goduni/unissh/releases';
+const title = 'UniSSH — Open-Source, Zero-Knowledge SSH Client & MCP Server';
+const description = SITE_DESCRIPTION;
+const canonical = `${import.meta.env.SITE ?? SITE_URL}${base}`;
+const landingJsonLd = buildLandingJsonLd();
 
-const title = 'unissh – a modern and secure, fully open-source SSH client';
-const description =
-  'A modern and secure, fully open-source SSH client that works without a server. End-to-end encrypted vaults, real terminals, SFTP and tunnels – kept local by default, and optionally synced through a server you run yourself, which only ever stores ciphertext.';
-const canonical = `${import.meta.env.SITE ?? ''}${base}`;
+const capabilities = [
+  {
+    label: 'Vaults',
+    title: 'Local-first encrypted vaults',
+    body: 'Encrypted SQLCipher storage on your device by default — no account and no server required. Keys, host profiles, passwords, notes, and snippets are wrapped with Argon2id, HPKE, XChaCha20-Poly1305, and Ed25519 signatures.',
+  },
+  {
+    label: 'SSH & Post-Quantum',
+    title: 'Direct SSH with post-quantum KEX',
+    body: 'Backed by russh with hybrid mlkem768x25519-sha256 negotiated by default, ProxyJump chains, local/remote/SOCKS5 tunnels, TOFU host-key pinning, hardware keys via system ssh-agent, and interactive 2FA.',
+  },
+  {
+    label: 'AI Agents (MCP)',
+    title: 'Built-in MCP server for AI coding tools',
+    body: 'Expose explicitly granted saved hosts to Claude Code, OpenAI Codex, Cursor, or OpenCode over loopback HTTP or CLI stdio — with per-command human approval, pinned host keys, encrypted recordings, and zero key exposure.',
+  },
+  {
+    label: 'Operations',
+    title: 'Real terminals, SFTP & fleet exec',
+    body: 'Interactive PTYs with OSC 133 prompt marks, parallel resumable SFTP, bounded-concurrency multi-host exec, live PTY broadcast, SFTP fleet push, and encrypted asciicast v2 session recordings.',
+  },
+  {
+    label: 'Self-Hosted Sync',
+    title: 'Optional zero-knowledge sync server',
+    body: 'Run a small Rust server via Docker Compose (SQLite or PostgreSQL) behind Caddy TLS 1.3 for multi-device sync, team spaces, OIDC SSO, cryptographic RBAC, and a tamper-evident audit log with webhooks.',
+  },
+  {
+    label: 'Cross-Platform',
+    title: 'Desktop, mobile & standalone CLI',
+    body: 'Tauri v2 clients for macOS (universal), Windows (x64/ARM64), Linux (AppImage/.deb/.rpm), Android, and iOS, plus a static CLI — all sharing one Rust core under MIT OR Apache-2.0.',
+  },
+];
+
+const securityClaims = [
+  {
+    title: 'Control plane, never a data plane',
+    desc: 'SSH sessions, SFTP transfers, tunnels, and fleet commands flow directly from your device to your hosts — never through the sync server.',
+  },
+  {
+    title: 'Zero-knowledge ciphertext store',
+    desc: 'A full server database dump yields only ciphertext and routing metadata — never private keys, vault keys, passwords, or session recordings.',
+  },
+  {
+    title: 'Private keys stay inside the Rust core',
+    desc: 'Signing runs in an embedded in-memory agent (zeroized on drop, mlock-ed where available). Neither the UI nor MCP tools can extract keys as a side effect.',
+  },
+  {
+    title: 'No custom crypto & verifiable releases',
+    desc: 'Built on RustCrypto, hpke (RFC 9180), SQLCipher, Argon2id, and russh. Every release publishes SHA256SUMS, minisign signatures, and GitHub SLSA provenance.',
+  },
+];
+
+const comparisonRows = [
+  {
+    feature: 'Vault encryption',
+    unissh: 'Local-first E2E zero-knowledge (SQLCipher, Argon2id, HPKE, Ed25519)',
+    saas: 'Vendor-managed cloud / account-bound',
+    plain: 'Manual dotfiles or separate vault',
+  },
+  {
+    feature: 'Sync backend',
+    unissh: 'Optional self-hosted Rust server (Docker, SQLite / PostgreSQL)',
+    saas: 'Proprietary vendor cloud',
+    plain: 'None (DIY git / Syncthing)',
+  },
+  {
+    feature: 'AI agent access (MCP)',
+    unissh: 'Built-in desktop HTTP & CLI stdio MCP with host grants & human approval',
+    saas: 'Not built in',
+    plain: 'External scripts (often full key access)',
+  },
+  {
+    feature: 'Post-quantum SSH KEX',
+    unissh: 'On by default (mlkem768x25519-sha256) + optional strict policy',
+    saas: 'Varies',
+    plain: 'OpenSSH 9.9+',
+  },
+  {
+    feature: 'Fleet ops, SFTP & tunnels',
+    unissh: 'Multi-host exec, PTY broadcast, parallel SFTP, ProxyJump, SOCKS5',
+    saas: 'Often gated behind paid tiers',
+    plain: 'Separate tools (pssh, cssh, sftp)',
+  },
+  {
+    feature: 'Portability & lock-in',
+    unissh: '~/.ssh/config & PuTTY import, portable encrypted vault backups',
+    saas: 'Import-heavy; vendor lock-in',
+    plain: 'Plain text files',
+  },
+  {
+    feature: 'License & price',
+    unissh: '100% open source (MIT OR Apache-2.0), free',
+    saas: 'Closed source, subscription',
+    plain: 'Open source (BSD)',
+  },
+];
+
+const mcpDesktopSnippet = `{
+  "mcpServers": {
+    "UniSSH": {
+      "type": "http",
+      "url": "http://127.0.0.1:12345/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
+    }
+  }
+}`;
+
+const mcpCliSnippet = `# Create an integration and scope hosts + expiry
+unissh mcp integrations add "Claude Code"
+unissh mcp grants set "Claude Code" prod-web-01 --trusted --for 8h
+
+# Register the stdio MCP server in Claude Code
+claude mcp add unissh -- unissh mcp`;
 ---
 
 <!doctype html>
@@ -38,19 +166,37 @@ const canonical = `${import.meta.env.SITE ?? ''}${base}`;
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href={withBase('favicon.svg')} type="image/svg+xml" />
+    <link rel="icon" href={withBase('favicon-32x32.png')} type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href={withBase('apple-touch-icon.png')} sizes="180x180" />
+    <link rel="manifest" href={withBase('site.webmanifest')} />
     <title>{title}</title>
     <meta name="description" content={description} />
     <meta name="theme-color" content="#070911" />
     <link rel="canonical" href={canonical} />
+    <link rel="alternate" type="text/markdown" title="UniSSH Overview (Markdown)" href={`${SITE_URL}/index.md`} />
+    <link rel="alternate" type="text/plain" title="UniSSH LLMs.txt" href={`${SITE_URL}/llms.txt`} />
 
     <!-- Open Graph -->
+    <meta property="og:site_name" content={SITE_NAME} />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={OG_IMAGE_URL} />
+    <meta property="og:image:width" content={String(OG_IMAGE_WIDTH)} />
+    <meta property="og:image:height" content={String(OG_IMAGE_HEIGHT)} />
+    <meta property="og:image:alt" content={OG_IMAGE_ALT} />
+
+    <!-- Twitter -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={OG_IMAGE_URL} />
+    <meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
+
+    <!-- Structured data (SoftwareApplication, WebSite, Organization, FAQPage) -->
+    <script type="application/ld+json" set:html={JSON.stringify(landingJsonLd)} />
   </head>
 
   <body>
@@ -69,11 +215,12 @@ const canonical = `${import.meta.env.SITE ?? ''}${base}`;
       <SiteHeader
         homeHref={base}
         docsHref={overviewHref}
+        mcpHref={mcpHref}
         archHref={archHref}
         securityHref={securityHref}
         supportHref={supportHref}
-        ctaHref={githubReleases}
-        githubHref={githubHref}
+        ctaHref={EXTERNAL_LINKS.releases}
+        githubHref={EXTERNAL_LINKS.github}
       />
 
       <main id="main">
@@ -84,20 +231,21 @@ const canonical = `${import.meta.env.SITE ?? ''}${base}`;
           </h1>
           <p class="hero__subhead">
             Cross-platform. Secure by default. Works without a server.<br />
-            Designed for developers and teams that demand more.
+            Built for developers, teams, and AI agents using SSH over MCP.
           </p>
           <div class="hero__cta">
-            <a class="btn btn-primary btn-lg" href={githubReleases} rel="noopener">
+            <a class="btn btn-primary btn-lg" href={EXTERNAL_LINKS.latestRelease} rel="noopener">
               <Icon name="download" size={17} stroke={1.8} /> Download
             </a>
             <a class="btn btn-ghost btn-lg" href={overviewHref}>
-              Explore Features <Icon name="arrowright" size={15} stroke={2} />
+              Explore Docs <Icon name="arrowright" size={15} stroke={2} />
             </a>
           </div>
           <div class="hero__meta">
             <span><Icon name="lock" size={16} stroke={1.8} /> End-to-end encrypted</span>
-            <span><Icon name="refresh" size={16} stroke={1.8} /> Optional multi-device sync</span>
-            <span><Icon name="code" size={16} stroke={1.8} /> 100% open-source</span>
+            <span><Icon name="refresh" size={16} stroke={1.8} /> Optional self-hosted sync</span>
+            <span><Icon name="terminal" size={16} stroke={1.8} /> Built-in MCP for AI agents</span>
+            <span><Icon name="code" size={16} stroke={1.8} /> MIT / Apache-2.0</span>
           </div>
         </section>
 
@@ -106,6 +254,189 @@ const canonical = `${import.meta.env.SITE ?? ''}${base}`;
           <FeatureRail side="l" />
           <div class="appwrap"><AppWindow /></div>
           <FeatureRail side="r" />
+        </section>
+
+        <section class="section" id="features" aria-labelledby="features-head">
+          <div class="wrap">
+            <div class="section-head">
+              <span class="eyebrow"><i>//</i> Capabilities</span>
+              <h2 id="features-head">Everything an SSH client needs — without vendor lock-in</h2>
+              <p>
+                One shared Rust core powers the desktop app, mobile apps, standalone CLI, and
+                embedded MCP server. Start with a local encrypted vault; add a self-hosted sync
+                server only if you want multi-device or team sync.
+              </p>
+            </div>
+            <div class="feature-grid">
+              {
+                capabilities.map((item) => (
+                  <article class="feature">
+                    <span class="feature__lbl">{item.label}</span>
+                    <h3>{item.title}</h3>
+                    <p>{item.body}</p>
+                  </article>
+                ))
+              }
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="mcp" aria-labelledby="mcp-head">
+          <div class="wrap">
+            <div class="section-head">
+              <span class="eyebrow"><i>//</i> Model Context Protocol</span>
+              <h2 id="mcp-head">Safe SSH access for AI coding agents</h2>
+              <p>
+                Let Claude Code, OpenAI Codex, Cursor, or OpenCode inspect and run commands on
+                explicitly granted hosts — with per-command approval in UniSSH, pinned host keys,
+                encrypted recordings, and zero private-key exposure.
+              </p>
+            </div>
+            <div class="code-grid">
+              <div class="code-panel">
+                <div class="code-panel__head">
+                  <span class="code-panel__title">
+                    <Icon name="terminal" size={14} stroke={1.8} /> Desktop MCP (Streamable HTTP)
+                  </span>
+                </div>
+                <pre class="code-panel__body"><code>{mcpDesktopSnippet}</code></pre>
+              </div>
+              <div class="code-panel">
+                <div class="code-panel__head">
+                  <span class="code-panel__title">
+                    <Icon name="code" size={14} stroke={1.8} /> Headless CLI MCP (stdio)
+                  </span>
+                </div>
+                <pre class="code-panel__body"><code>{mcpCliSnippet}</code></pre>
+              </div>
+            </div>
+            <p class="section-foot">
+              Disabled by default, loopback-only, and never exposes private keys or vault secrets.
+              Read the full <a href={mcpHref}>MCP server guide</a> or <a href={cliHref}>CLI reference</a>.
+            </p>
+          </div>
+        </section>
+
+        <section class="section" id="security" aria-labelledby="security-head">
+          <div class="wrap">
+            <div class="panel">
+              <div class="section-head section-head--flush">
+                <span class="eyebrow"><i>//</i> Security Model</span>
+                <h2 id="security-head">Zero-knowledge by architecture, honest about limits</h2>
+                <p>
+                  The server only ever holds ciphertext and open routing metadata. Every client
+                  verifies Ed25519 signatures and monotonic versions before applying sync updates.
+                </p>
+              </div>
+              <div class="security__claims">
+                {
+                  securityClaims.map((claim) => (
+                    <div class="claim">
+                      <span class="claim__icon" aria-hidden="true">
+                        <Icon name="check" size={17} stroke={2.2} />
+                      </span>
+                      <div>
+                        <div class="claim__title">{claim.title}</div>
+                        <p class="claim__desc">{claim.desc}</p>
+                      </div>
+                    </div>
+                  ))
+                }
+              </div>
+              <p class="security__foot">
+                Read the <a href={securityHref}>Zero-knowledge threat model</a> and{' '}
+                <a href={cryptoHref}>Crypto &amp; key hierarchy</a> for exact primitives and
+                explicitly documented limitations.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="compare" aria-labelledby="compare-head">
+          <div class="wrap">
+            <div class="section-head">
+              <span class="eyebrow"><i>//</i> Comparison</span>
+              <h2 id="compare-head">How UniSSH compares to Termius and plain SSH</h2>
+              <p>
+                Modern multi-host ergonomics and team sync without handing your host inventory and
+                keys to a closed-source SaaS account.
+              </p>
+            </div>
+            <div class="cmp-wrap">
+              <table class="cmp-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Capability</th>
+                    <th scope="col" class="cmp-col--us">UniSSH</th>
+                    <th scope="col">SaaS SSH clients (e.g. Termius)</th>
+                    <th scope="col">Plain ssh + dotfiles</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {
+                    comparisonRows.map((row) => (
+                      <tr>
+                        <th scope="row">{row.feature}</th>
+                        <td class="cmp-col--us">{row.unissh}</td>
+                        <td>{row.saas}</td>
+                        <td>{row.plain}</td>
+                      </tr>
+                    ))
+                  }
+                </tbody>
+              </table>
+            </div>
+            <p class="section-foot">
+              See the full <a href={compareHref}>Why UniSSH &amp; comparison guide</a>, including
+              when another tool is a better fit.
+            </p>
+          </div>
+        </section>
+
+        <section class="section" id="faq" aria-labelledby="faq-head">
+          <div class="wrap">
+            <div class="section-head">
+              <span class="eyebrow"><i>//</i> FAQ</span>
+              <h2 id="faq-head">Common questions</h2>
+            </div>
+            <div class="faq-list">
+              {
+                LANDING_FAQ.map((item) => (
+                  <details class="faq-item">
+                    <summary>{item.question}</summary>
+                    <p>{item.answer}</p>
+                  </details>
+                ))
+              }
+            </div>
+            <p class="section-foot">
+              More answers on platforms, unsigned releases, and audits in the full{' '}
+              <a href={faqHref}>FAQ</a>.
+            </p>
+          </div>
+        </section>
+
+        <section class="download" aria-labelledby="download-head">
+          <div class="wrap">
+            <span class="eyebrow"><i>//</i> Get Started</span>
+            <h2 id="download-head">Start locally in a minute. Self-host sync whenever you want.</h2>
+            <p>
+              Download a release build with SLSA provenance attestations, or compile the Rust core
+              and clients directly from source.
+            </p>
+            <div class="download__cta">
+              <a class="btn btn-primary btn-lg" href={EXTERNAL_LINKS.latestRelease} rel="noopener">
+                <Icon name="download" size={17} stroke={1.8} /> Download Latest Release
+              </a>
+              <a class="btn btn-ghost btn-lg" href={installHref}>
+                Install &amp; Build Guide <Icon name="arrowright" size={15} stroke={2} />
+              </a>
+            </div>
+            <p class="download__note">
+              macOS (universal) · Windows (x64 / ARM64) · Linux (AppImage / .deb / .rpm) · Android ·
+              iOS · CLI · Docker Server
+            </p>
+          </div>
         </section>
       </main>
 
@@ -120,8 +451,12 @@ const canonical = `${import.meta.env.SITE ?? ''}${base}`;
           crates: cratesHref,
           server: serverDocHref,
           deploy: deployHref,
-          github: githubHref,
-          githubReleases: githubReleases,
+          mcp: mcpHref,
+          compare: compareHref,
+          faq: faqHref,
+          llms: llmsHref,
+          github: EXTERNAL_LINKS.github,
+          githubReleases: EXTERNAL_LINKS.releases,
           support: supportHref,
         }}
       />

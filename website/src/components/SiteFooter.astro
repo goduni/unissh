@@ -11,6 +11,10 @@ interface Props {
     crates: string;
     server: string;
     deploy: string;
+    mcp: string;
+    compare: string;
+    faq: string;
+    llms: string;
     github: string;
     githubReleases: string;
     support: string;
@@ -23,8 +27,9 @@ const columns = [
     title: 'Product',
     items: [
       { label: 'Download', href: links.githubReleases },
+      { label: 'Why UniSSH', href: links.compare },
+      { label: 'MCP for AI agents', href: links.mcp },
       { label: 'Security model', href: links.security },
-      { label: 'Sync server', href: links.server },
       { label: 'Install', href: links.install },
     ],
   },
@@ -35,6 +40,7 @@ const columns = [
       { label: 'Quickstart', href: links.quickstart },
       { label: 'Architecture', href: links.arch },
       { label: 'Crate reference', href: links.crates },
+      { label: 'FAQ', href: links.faq },
     ],
   },
   {
@@ -44,6 +50,7 @@ const columns = [
       { label: 'Deploy the server', href: links.deploy },
       { label: 'Server & API', href: links.server },
       { label: 'Support', href: links.support },
+      { label: 'llms.txt (AI index)', href: links.llms },
     ],
   },
 ];
@@ -76,6 +83,13 @@ const columns = [
           </nav>
         ))
       }
+    </div>
+
+    <div class="footer__bottom">
+      <span>Dual-licensed MIT OR Apache-2.0 · Local-first &amp; zero-knowledge</span>
+      <span>
+        <a href={links.llms}>llms.txt</a> · <a href={`${links.home}llms-full.txt`}>llms-full.txt</a> · <a href={`${links.home}sitemap-index.xml`}>sitemap</a>
+      </span>
     </div>
   </div>
 </footer>

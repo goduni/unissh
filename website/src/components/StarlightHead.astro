@@ -1,0 +1,71 @@
+---
+import {
+  SITE_URL,
+  SITE_NAME,
+  SITE_DESCRIPTION,
+  OG_IMAGE_URL,
+  OG_IMAGE_WIDTH,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_ALT,
+  buildDocJsonLd,
+} from '../lib/seo';
+import { normalizeDocSlug, extractFaqItemsFromMarkdown } from '../lib/docs-corpus';
+
+const route = Astro.locals.starlightRoute;
+const { head, entry } = route;
+
+const slug = normalizeDocSlug(route.id);
+const pageUrl = `${SITE_URL}/${slug}/`;
+const mdUrl = `${SITE_URL}/${slug}.md`;
+const title = entry.data.title;
+const description = entry.data.description ?? SITE_DESCRIPTION;
+
+const faqItems =
+  slug === 'overview/faq' ? extractFaqItemsFromMarkdown(entry.body ?? '') : undefined;
+
+const jsonLd = buildDocJsonLd({
+  slug,
+  title,
+  description,
+  pageUrl,
+  faqItems,
+});
+
+const hasMetaProp = (prop: string) =>
+  head.some((item) => item.tag === 'meta' && item.attrs?.property === prop);
+const hasMetaName = (name: string) =>
+  head.some((item) => item.tag === 'meta' && item.attrs?.name === name);
+---
+
+{head.map(({ tag: Tag, attrs, content }) => <Tag {...attrs} set:html={content} />)}
+
+<meta name="theme-color" content="#070911" />
+<link rel="icon" href="/favicon-32x32.png" type="image/png" sizes="32x32" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+<link rel="manifest" href="/site.webmanifest" />
+
+<!-- Machine-readable Markdown & AI-agent discovery -->
+<link rel="alternate" type="text/markdown" title={`${title} (Markdown)`} href={mdUrl} />
+<link rel="alternate" type="text/plain" title={`${SITE_NAME} LLMs.txt`} href={`${SITE_URL}/llms.txt`} />
+
+<!-- Open Graph & Twitter image / site metadata -->
+{!hasMetaProp('og:site_name') && <meta property="og:site_name" content={SITE_NAME} />}
+{!hasMetaProp('og:image') && (
+  <>
+    <meta property="og:image" content={OG_IMAGE_URL} />
+    <meta property="og:image:width" content={String(OG_IMAGE_WIDTH)} />
+    <meta property="og:image:height" content={String(OG_IMAGE_HEIGHT)} />
+    <meta property="og:image:alt" content={OG_IMAGE_ALT} />
+  </>
+)}
+{!hasMetaName('twitter:title') && <meta name="twitter:title" content={`${title} | ${SITE_NAME}`} />}
+{!hasMetaName('twitter:description') && <meta name="twitter:description" content={description} />}
+{!hasMetaName('twitter:image') && (
+  <>
+    <meta name="twitter:image" content={OG_IMAGE_URL} />
+    <meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
+  </>
+)}
+
+<!-- Structured data (Schema.org JSON-LD) -->
+<script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />

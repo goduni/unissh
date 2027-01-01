@@ -5,6 +5,7 @@ interface Props {
   /** Where the logo goes. The site root, not an in-page anchor. */
   homeHref: string;
   docsHref: string;
+  mcpHref: string;
   archHref: string;
   securityHref: string;
   supportHref: string;
@@ -13,7 +14,7 @@ interface Props {
   githubHref: string;
 }
 
-const { homeHref, docsHref, archHref, securityHref, supportHref, ctaHref, githubHref } =
+const { homeHref, docsHref, mcpHref, archHref, securityHref, supportHref, ctaHref, githubHref } =
   Astro.props;
 ---
 
@@ -26,6 +27,7 @@ const { homeHref, docsHref, archHref, securityHref, supportHref, ctaHref, github
 
     <nav class="site-nav" id="site-nav" aria-label="Primary">
       <a href={docsHref}>Docs</a>
+      <a href={mcpHref}>MCP</a>
       <a href={archHref}>Architecture</a>
       <a href={securityHref}>Security</a>
       <a href={supportHref}>Support</a>

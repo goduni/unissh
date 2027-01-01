@@ -20,7 +20,7 @@ _Your keys, your hosts, your machine. The client is complete on its own — no a
 
 **[⬇ Download the client](https://github.com/goduni/unissh/releases/latest)** — macOS · Windows · Linux · Android · iOS
 
-[Quick Start](#quick-start) &nbsp;·&nbsp; [Do I need the server?](#faq--troubleshooting)
+[Website & Docs](https://unissh.dev/) &nbsp;·&nbsp; [Quick Start](#quick-start) &nbsp;·&nbsp; [MCP for AI Agents](https://unissh.dev/overview/mcp/) &nbsp;·&nbsp; [Do I need the server?](#faq--troubleshooting) &nbsp;·&nbsp; [llms.txt](https://unissh.dev/llms.txt)
 
 <br/>
 
@@ -34,6 +34,7 @@ _Your keys, your hosts, your machine. The client is complete on its own — no a
 
 - [Quick Start](#quick-start) — [get the client](#a-get-the-client) · [self-host a server](#b-self-host-a-sync-server-optional) _(optional)_ · [admin panel](#c-open-the-admin-panel)
 - [Why UniSSH?](#why-unissh)
+- [AI Agents (Built-in MCP Server)](#ai-agents-built-in-mcp-server)
 - [Features](#features)
 - [Screenshots](#screenshots)
 - [How it works](#how-it-works) · [Identity model](#identity-model)
@@ -226,12 +227,37 @@ And it's built to be **one of the best-looking SSH clients around** — a consid
 | Vault encryption        | **Zero-knowledge, E2E**                 | Provider-managed             | Up to you              |
 | Sync backend            | **Self-hosted (Docker, SQLite/PG)**     | Vendor cloud                 | None / DIY             |
 | Account/lock-in         | **None — you own the server**           | Vendor account               | None                   |
+| AI agent access (MCP)   | **Built-in (HTTP & CLI stdio, scoped)** | None                         | DIY wrapper scripts    |
+| Post-quantum SSH KEX    | **Default (`mlkem768x25519-sha256`)**   | Varies                       | OpenSSH 9.9+           |
 | Multi-device & team     | **Yes (membership, roles, revocation)** | Yes                          | Manual                 |
 | Fleet ops, tunnels, SFTP| **Yes**                                 | Varies                       | Manual                 |
 | Design & polish         | **First-class — themeable modern UI**   | Varies                       | Terminal-only          |
 | Source                  | **Open (MIT OR Apache-2.0)**            | Closed                       | Open                   |
 
 > **Unsigned release builds.** UniSSH release builds currently ship without a paid Developer-ID / code-signing certificate, so your OS will show a one-time warning on first launch — see [Installing unsigned builds](#installing-unsigned-builds) for the 10-second "open anyway" steps per OS, and [Build from source](#build-from-source) if you'd rather trust nothing but your own compiler.
+
+---
+
+## AI Agents (Built-in MCP Server)
+
+UniSSH includes an opt-in **Model Context Protocol (MCP)** server inside both the desktop app (loopback Streamable HTTP) and the CLI (`unissh mcp`, stdio or loopback HTTP). AI coding agents — **Claude Code**, **OpenAI Codex**, **Cursor**, and **OpenCode** — can run commands on explicitly granted hosts **without ever seeing your SSH private keys, vault passwords, or ungranted servers**.
+
+- **Host-scoped grants & expiry:** Grant specific saved hosts per AI integration with optional time limits.
+- **Human confirmation by default:** **Confirm in UniSSH** shows the exact command, `cwd`, `stdin`, and `env` before execution (or opt into **Trust application** per grant).
+- **Pinned host keys & encrypted recordings:** Requires existing host-key pins (including bastions), stops immediately on vault lock/sleep, and optionally saves encrypted `asciicast v2` command recordings in your vault.
+
+```sh
+# Desktop MCP (Claude Code — copy the port & token from UniSSH → MCP)
+claude mcp add --transport http --scope user UniSSH "http://127.0.0.1:12345/mcp" \
+  --header "Authorization: Bearer <TOKEN>"
+
+# Or headless CLI over stdio (trusted grants)
+unissh mcp integrations add "Claude Code"
+unissh mcp grants set "Claude Code" prod-web-01 --trusted --for 8h
+claude mcp add unissh -- unissh mcp
+```
+
+Full setup for Claude Code, Codex, Cursor, and OpenCode, tool schemas, and security limits: **[unissh.dev/overview/mcp](https://unissh.dev/overview/mcp/)** · **[`docs/desktop-mcp.md`](docs/desktop-mcp.md)**.
 
 ---
 
@@ -374,7 +400,7 @@ This is a single monorepo. The four primary components share one `rust-core` fou
 | Path           | What it is                          | Stack                                                              |
 | -------------- | ----------------------------------- | ----------------------------------------------------------------- |
 | `rust-core/`   | Shared SSH + crypto + vault core    | Rust (13 crates), UniFFI, SQLCipher, `russh`, desktop MCP         |
-| `client/`      | Cross-platform GUI client           | **Tauri v2** + **React 18** + TypeScript + xterm.js               |
+| `client/`      | Cross-platform GUI client           | **Tauri v2** + **React 19** + TypeScript + xterm.js               |
 | `server/`      | Self-hosted zero-knowledge server   | Rust, axum 0.8, sqlx (SQLite/Postgres), rustls (TLS 1.3)          |
 | `server-ui/`   | Self-hosted admin web panel         | React 18 + Vite SPA + real `rust-core` crypto compiled to **wasm**|
 

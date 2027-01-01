@@ -4,6 +4,15 @@ import '../styles/landing.css';
 
 import SiteHeader from '../components/SiteHeader.astro';
 import SiteFooter from '../components/SiteFooter.astro';
+import {
+  SITE_URL,
+  SITE_NAME,
+  OG_IMAGE_URL,
+  OG_IMAGE_WIDTH,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_ALT,
+  buildSupportJsonLd,
+} from '../lib/seo';
 
 const base = import.meta.env.BASE_URL; // '/' on the unissh.dev custom domain
 const withBase = (p: string) => `${base}${p.replace(/^\//, '')}`;
@@ -18,6 +27,10 @@ const securityHref = withBase('architecture/zero-knowledge-model/');
 const cratesHref = withBase('components/crates/');
 const serverDocHref = withBase('components/server/');
 const deployHref = withBase('operations/deploy/');
+const mcpHref = withBase('overview/mcp/');
+const compareHref = withBase('overview/why-unissh/');
+const faqHref = withBase('overview/faq/');
+const llmsHref = withBase('llms.txt');
 const supportHref = withBase('support/');
 
 // External links.
@@ -44,7 +57,8 @@ const wallets = [
 const title = 'Support UniSSH';
 const description =
   'UniSSH is free, open source, and has no company behind it. Ways to help — most of them free — and the addresses to send to if you would rather send something.';
-const canonical = `${import.meta.env.SITE ?? ''}${base}support/`;
+const canonical = `${import.meta.env.SITE ?? SITE_URL}${base}support/`;
+const supportJsonLd = buildSupportJsonLd();
 ---
 
 <!doctype html>
@@ -53,19 +67,34 @@ const canonical = `${import.meta.env.SITE ?? ''}${base}support/`;
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href={withBase('favicon.svg')} type="image/svg+xml" />
+    <link rel="icon" href={withBase('favicon-32x32.png')} type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href={withBase('apple-touch-icon.png')} sizes="180x180" />
+    <link rel="manifest" href={withBase('site.webmanifest')} />
     <title>{title}</title>
     <meta name="description" content={description} />
     <meta name="theme-color" content="#070911" />
     <link rel="canonical" href={canonical} />
+    <link rel="alternate" type="text/markdown" title="Support UniSSH (Markdown)" href={`${SITE_URL}/support.md`} />
+    <link rel="alternate" type="text/plain" title="UniSSH LLMs.txt" href={`${SITE_URL}/llms.txt`} />
 
     <!-- Open Graph -->
+    <meta property="og:site_name" content={SITE_NAME} />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={OG_IMAGE_URL} />
+    <meta property="og:image:width" content={String(OG_IMAGE_WIDTH)} />
+    <meta property="og:image:height" content={String(OG_IMAGE_HEIGHT)} />
+    <meta property="og:image:alt" content={OG_IMAGE_ALT} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={OG_IMAGE_URL} />
+    <meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
+
+    <script type="application/ld+json" set:html={JSON.stringify(supportJsonLd)} />
   </head>
 
   <body>
@@ -82,6 +111,7 @@ const canonical = `${import.meta.env.SITE ?? ''}${base}support/`;
       <SiteHeader
         homeHref={base}
         docsHref={overviewHref}
+        mcpHref={mcpHref}
         archHref={archHref}
         securityHref={securityHref}
         supportHref={supportHref}
@@ -147,6 +177,10 @@ const canonical = `${import.meta.env.SITE ?? ''}${base}support/`;
           crates: cratesHref,
           server: serverDocHref,
           deploy: deployHref,
+          mcp: mcpHref,
+          compare: compareHref,
+          faq: faqHref,
+          llms: llmsHref,
           github: githubHref,
           githubReleases: githubReleases,
           support: supportHref,

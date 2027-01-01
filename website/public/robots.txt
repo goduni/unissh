@@ -1,0 +1,61 @@
+# UniSSH (https://unissh.dev)
+# Open-source, self-hosted, zero-knowledge SSH client with built-in MCP for AI agents.
+# Machine-readable documentation index for AI agents: https://unissh.dev/llms.txt
+# Full Markdown documentation corpus: https://unissh.dev/llms-full.txt
+
+User-agent: *
+Allow: /
+
+# Explicitly welcome major search and AI discovery crawlers
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: DuckDuckBot
+Allow: /
+
+User-agent: Applebot
+Allow: /
+
+User-agent: Applebot-Extended
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Perplexity-User
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Claude-SearchBot
+Allow: /
+
+User-agent: Claude-User
+Allow: /
+
+User-agent: anthropic-ai
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: Meta-ExternalAgent
+Allow: /
+
+User-agent: Amazonbot
+Allow: /
+
+Sitemap: https://unissh.dev/sitemap-index.xml

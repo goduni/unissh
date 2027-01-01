@@ -33,6 +33,7 @@ Teams and engineers working from places with good infrastructure — their own b
 - **Run a command across hosts** — one screen with two modes: multi-host exec with concurrency limits and per-host timeouts (by host group or tag, with dry-run target resolution), or broadcast — one input fanned out to N live PTYs. Plus fleet file push over SFTP. The core exposes fleet and broadcast as separate APIs; the client presents them as one destination.
 - **SFTP** with resumable transfers, progress, and cancellation.
 - **Tunnels** — local, remote, and dynamic (SOCKS5) forwards, including `ProxyJump` chains.
+- **Built-in MCP server for AI agents** — opt-in loopback HTTP (desktop) and stdio/HTTP (`unissh mcp` CLI) server letting Claude Code, Codex, Cursor, and OpenCode run SSH commands on explicitly granted hosts with native per-command approval, pinned host keys, and encrypted recordings, without exposing SSH private keys.
 - **A self-hostable zero-knowledge server** — a ciphertext store with device/team sync, membership/sharing/revocation (RBAC), and a tamper-evident audit log.
 - **A web admin panel** for operating an instance.
 
@@ -61,12 +62,12 @@ UniSSH is a monorepo. The Rust core is the shared foundation; the server, client
 
 | Directory | Role | Stack |
 |---|---|---|
-| `rust-core/` | Crypto core, vaults, SSH transport, sync, FFI (9 crates) | Rust (Cargo workspace) |
+| `rust-core/` | Crypto core, vaults, SSH transport, sync, local PTY, MCP, FFI (13 crates) | Rust (Cargo workspace) |
 | `server/` | Zero-knowledge control plane: ciphertext store + sync + RBAC + audit | Rust (axum + sqlx) |
 | `client/` | Cross-platform SSH client (desktop/mobile) | Tauri 2 + React + Vite |
 | `server-ui/` | Self-hosted admin panel | React + Vite + wasm |
 
-Continue to [Install & prerequisites](../install/), then run the [local quickstart](../quickstart/). [Connecting to hosts](../connecting/) covers the per-host options — two-factor logins, hardware keys, agent forwarding, snippets and startup commands, session recording, algorithm policy and `~/.ssh/config` import — and says what each one costs as well as what it does. To understand the design, read the [System overview](../../architecture/system-overview/) and the [Security & zero-knowledge model](../../architecture/zero-knowledge-model/).
+Continue to [Install & prerequisites](../install/), then run the [local quickstart](../quickstart/). See [Why UniSSH & comparison](../why-unissh/) for how UniSSH compares to Termius and plain `ssh`, [MCP server for AI agents](../mcp/) to connect AI coding tools safely over SSH, and the [FAQ](../faq/) for common questions. [Connecting to hosts](../connecting/) covers the per-host options — two-factor logins, hardware keys, agent forwarding, snippets and startup commands, session recording, algorithm policy and `~/.ssh/config` import — and says what each one costs as well as what it does. To understand the design, read the [System overview](../../architecture/system-overview/) and the [Security & zero-knowledge model](../../architecture/zero-knowledge-model/).
 
 ## License
 
