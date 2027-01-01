@@ -188,7 +188,7 @@ keyring = { version = "3", features = ["windows-native"] }
 # `Storage_Streams` for `IBuffer` itself and the methods that take or return one.
 # `Security_Credentials_UI` is `UserConsentVerifier`, used only for the
 # Secret-Key-only startup presence gate, which guards no stored secret.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Security_Credentials",
     "Security_Credentials_UI",
     "Security_Cryptography",
@@ -206,7 +206,7 @@ windows = { version = "0.62", features = [
 # the SDDL → security descriptor conversion for its DACL
 # (`Win32_Security_Authorization`), and the caller's pid and executable
 # (`Win32_System_Pipes`, `Win32_System_Threading`).
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_Graphics_Gdi",
