@@ -16,11 +16,15 @@ export default defineConfig({
     starlight({
       title: 'UniSSH',
       description:
-        'Open-source, self-hosted, zero-knowledge SSH client with end-to-end encrypted secret vaults, fleet operations, real terminals, SFTP and tunnels.',
+        'Open-source, local-first, zero-knowledge SSH client with end-to-end encrypted vaults, optional self-hosted sync, post-quantum key exchange, fleet operations, SFTP, tunnels, CLI, and a built-in MCP server for AI agents.',
+      favicon: '/favicon.svg',
       // Dark-first to match the product aesthetic.
       defaultLocale: 'root',
       locales: {
         root: { label: 'English', lang: 'en' },
+      },
+      components: {
+        Head: './src/components/StarlightHead.astro',
       },
       // Product design tokens + Starlight brand overrides.
       customCss: ['./src/styles/theme.css'],
@@ -30,6 +34,16 @@ export default defineConfig({
           label: 'GitHub',
           href: 'https://github.com/goduni/unissh',
         },
+        {
+          icon: 'discord',
+          label: 'Discord',
+          href: 'https://discord.gg/x4JXMSCeRH',
+        },
+        {
+          icon: 'telegram',
+          label: 'Telegram',
+          href: 'https://t.me/unissh',
+        },
       ],
       // The custom landing page (src/pages/index.astro) owns '/'.
       // Docs live under their group slugs (overview/, architecture/, ...).
@@ -38,10 +52,14 @@ export default defineConfig({
           label: 'Overview',
           items: [
             { label: 'What is UniSSH', slug: 'overview/introduction' },
+            { label: 'Why UniSSH & comparison', slug: 'overview/why-unissh' },
             { label: 'Install & prerequisites', slug: 'overview/install' },
             { label: 'Quickstart (local, no server)', slug: 'overview/quickstart' },
             { label: 'Connecting to hosts', slug: 'overview/connecting' },
+            { label: 'Migrating from Termius, PuTTY & SSH', slug: 'overview/migrate' },
             { label: 'Command-line client', slug: 'overview/cli' },
+            { label: 'MCP server for AI agents', slug: 'overview/mcp' },
+            { label: 'FAQ', slug: 'overview/faq' },
           ],
         },
         {

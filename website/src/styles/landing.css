@@ -913,3 +913,114 @@ a {
   color: var(--site-ink3);
   letter-spacing: 0.04em;
 }
+.footer__bottom a:hover {
+  color: var(--site-ink);
+  text-decoration: underline;
+}
+
+/* Comparison table */
+.cmp-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--uh-line);
+  border-radius: 14px;
+  background: var(--uh-bg0);
+}
+.cmp-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 640px;
+  font-size: 14px;
+  text-align: left;
+}
+.cmp-table th,
+.cmp-table td {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--uh-line);
+  vertical-align: top;
+  line-height: 1.5;
+}
+.cmp-table thead th {
+  font-family: var(--uh-font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--site-ink3);
+  background: var(--uh-bg1);
+}
+.cmp-table thead th.cmp-col--us {
+  color: var(--site-violet-lite);
+}
+.cmp-table tbody tr:last-child th,
+.cmp-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.cmp-table tbody th {
+  font-weight: 600;
+  color: var(--site-ink);
+  white-space: nowrap;
+}
+.cmp-table td {
+  color: var(--site-ink3);
+}
+.cmp-table td.cmp-col--us {
+  color: var(--site-ink2);
+  font-weight: 500;
+}
+
+/* FAQ accordion */
+.faq-list {
+  display: grid;
+  gap: 12px;
+  max-width: 860px;
+  margin-inline: auto;
+}
+.faq-item {
+  border: 1px solid var(--uh-line);
+  border-radius: 12px;
+  background: var(--uh-bg0);
+  padding: 0 20px;
+}
+.faq-item summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--site-ink);
+}
+.faq-item summary::-webkit-details-marker {
+  display: none;
+}
+.faq-item summary::after {
+  content: '+';
+  font-family: var(--uh-font-mono);
+  font-size: 18px;
+  color: var(--site-violet-lite);
+  flex: none;
+}
+.faq-item[open] summary::after {
+  content: '−';
+}
+.faq-item p {
+  padding: 0 0 18px;
+  font-size: 14.5px;
+  color: var(--site-ink2);
+  line-height: 1.65;
+}
+.section-foot {
+  margin-top: 24px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--site-ink3);
+}
+.section-foot a {
+  color: var(--site-violet-lite);
+  font-weight: 600;
+}
+.section-foot a:hover {
+  text-decoration: underline;
+}
