@@ -1186,26 +1186,25 @@ async fn pump_tunnel(socket: &mut TcpStream, channel: Channel<Msg>) {
 
 fn client_config(algorithms: AlgorithmPolicy) -> Arc<Config> {
     let secs = KEEPALIVE_SECS.load(Ordering::Relaxed);
-    Arc::new(Config {
-        preferred: algorithms.preferred(),
-        // Keepalive detects a dead peer on long sessions/tunnels, while
-        // NOT killing live-but-idle sessions (we leave inactivity_timeout as
-        // None — otherwise an idle interactive shell/tunnel would be torn down).
-        // The interval is configured by the user; 0 → keepalive off.
-        keepalive_interval: (secs > 0).then(|| Duration::from_secs(secs)),
-        keepalive_max: 3,
-        nodelay: true,
-        // Per-channel SSH flow-control window. The russh default (2 MiB) throttles
-        // the SFTP pipeline on "fat, long" channels: the window must fit
-        // WINDOW*CHUNK bytes in flight (see sftp.rs). Memory is per-channel; with a pool of
-        // several channels this multiplies, so we keep a moderate 8 MiB.
-        // We do NOT touch maximum_packet_size: russh requires ≤ 65535 (otherwise the error
-        // "Maximum packet size should not be larger than a TCP packet"), while CHUNK
-        // (128 KiB) is the SFTP application-level chunk size; russh splits it into
-        // SSH packets itself, so a large chunk does not require a large max_packet.
-        window_size: 8 * 1024 * 1024,
-        ..Config::default()
-    })
+    let mut config = Config::default();
+    config.preferred = algorithms.preferred();
+    // Keepalive detects a dead peer on long sessions/tunnels, while
+    // NOT killing live-but-idle sessions (we leave inactivity_timeout as
+    // None — otherwise an idle interactive shell/tunnel would be torn down).
+    // The interval is configured by the user; 0 → keepalive off.
+    config.keepalive_interval = (secs > 0).then(|| Duration::from_secs(secs));
+    config.keepalive_max = 3;
+    config.nodelay = true;
+    // Per-channel SSH flow-control window. The russh default (2 MiB) throttles
+    // the SFTP pipeline on "fat, long" channels: the window must fit
+    // WINDOW*CHUNK bytes in flight (see sftp.rs). Memory is per-channel; with a pool of
+    // several channels this multiplies, so we keep a moderate 8 MiB.
+    // We do NOT touch maximum_packet_size: russh requires ≤ 65535 (otherwise the error
+    // "Maximum packet size should not be larger than a TCP packet"), while CHUNK
+    // (128 KiB) is the SFTP application-level chunk size; russh splits it into
+    // SSH packets itself, so a large chunk does not require a large max_packet.
+    config.window_size = 8 * 1024 * 1024;
+    Arc::new(config)
 }
 
 /// Establishes the FIRST session of a connection — the one that begins with a

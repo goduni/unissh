@@ -86,10 +86,9 @@ async fn cancel_open(delay_confirmation: bool) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (key, _) = generate_ed25519_openssh().unwrap();
-    let config = Arc::new(server::Config {
-        keys: vec![russh::keys::PrivateKey::from_openssh(&key).unwrap()],
-        ..Default::default()
-    });
+    let mut server_config = server::Config::default();
+    server_config.keys = vec![russh::keys::PrivateKey::from_openssh(&key).unwrap()];
+    let config = Arc::new(server_config);
     let started = Arc::new(Notify::new());
     let closed = Arc::new(Notify::new());
     let gate = Arc::new(Notify::new());
