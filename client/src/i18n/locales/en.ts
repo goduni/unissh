@@ -2216,10 +2216,11 @@ export const en = {
     "localInstance": "Local instance",
     "unlocked": "unlocked",
     "groupsHeader": "Hosts",
-    "operationsHeader": "Operations",
+    "connectionsHeader": "Connections",
+    "keysAndSecrets": "Keys & secrets",
     "secretsHeader": "Secrets",
     "networkHeader": "Network",
-    "vaultNetworkHeader": "Vault & network"
+    "toolsHeader": "Tools & network"
   },
   terminal: {
     "search": {

@@ -2258,10 +2258,11 @@ export const ru = {
     "localInstance": "Локальный инстанс",
     "unlocked": "разблокирован",
     "groupsHeader": "Хосты",
-    "operationsHeader": "Операции",
+    "connectionsHeader": "Подключения",
+    "keysAndSecrets": "Ключи и секреты",
     "secretsHeader": "Секреты",
     "networkHeader": "Сеть",
-    "vaultNetworkHeader": "Хранилище и сеть"
+    "toolsHeader": "Инструменты и сеть"
   },
   terminal: {
     "search": {
