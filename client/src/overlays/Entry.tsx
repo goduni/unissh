@@ -1,5 +1,4 @@
-// Entry flow overlays — onboarding (create_account), Emergency Kit (one-time
-// Secret Key reveal), and unlock. All wired to the real core.
+// Entry flow overlays — onboarding, Emergency Kit and unlock.
 
 import React, { useEffect, useReducer, useRef, useState } from "react";
 import { writeSecretToClipboard } from "@/bridge/clipboard";
@@ -23,7 +22,7 @@ import { useIsMobile, useNarrow } from "@/store/responsive";
 import { toast } from "@/store/toast";
 import { guard } from "@/store/action";
 import * as api from "@/bridge/api";
-import { readSecretKeyOnce, rememberSecretKey } from "@/bridge/secretKey";
+import { prefillSecretKey, revealSecretKey, rememberSecretKey, type WriteOutcome } from "@/bridge/secretKey";
 import { logWarn } from "@/bridge/log";
 import { apiErrorMessage, type PairingPayload } from "@/bridge/types";
 import { currentLang, LANG_LABELS, LANGS, setLang, useTranslation, Trans } from "@/i18n";
@@ -274,7 +273,7 @@ function Onboarding({ onCreated }: { onCreated: (secretKey: string) => void }) {
       useApp.setState({ requiresPassword: usePwd });
       onCreated(sk);
     } catch (e) {
-      logWarn(`account creation failed: ${apiErrorMessage(e)}`);
+      logWarn("account creation failed");
       toast(apiErrorMessage(e), "err");
       setBusy(false);
     }
@@ -408,7 +407,6 @@ function Onboarding({ onCreated }: { onCreated: (secretKey: string) => void }) {
             i18nKey="onboarding.secretKeyNotice"
             components={{
               b: <b style={{ color: p.txt }} />,
-              once: <b style={{ color: p.txt }} />,
             }}
           />
         </span>
@@ -521,7 +519,7 @@ function formatSecretKey(hex: string): string[] {
   return out;
 }
 
-function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone: () => void }) {
+function EmergencyKit({ secretKey, outcome, onDone }: { outcome: WriteOutcome; secretKey: string | null; onDone: () => void }) {
   const p = usePalette();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -531,21 +529,20 @@ function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone:
   // and re-save it (the "pull the keychain key again" path). Works only where a key
   // is stored (a trusted, already-unlocked device); null elsewhere (e.g. Android).
   const isReveal = !secretKey;
-  const [revealed, setRevealed] = useState<string | null>(null);
+  const [read, setRead] = useState<api.KeyRead>({ status: "unavailable" });
   const [loading, setLoading] = useState(isReveal);
   useEffect(() => {
     if (!isReveal) return;
     let alive = true;
-    api
-      .keychainGetSecretKey()
-      .then((k) => alive && setRevealed(k))
+    revealSecretKey()
+      .then((k) => alive && setRead(k))
       .catch(() => {})
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
   }, [isReveal]);
-  const key = secretKey ?? revealed;
+  const key = secretKey ?? (read.status === "current" ? read.key : null);
   const segs = key ? formatSecretKey(key) : [];
 
   const copy = async () => {
@@ -604,7 +601,9 @@ function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone:
       ) : key ? (
         <>
           <p style={{ margin: `0 0 ${rem(18)}`, fontSize: TEXT.base, color: p.txt2, lineHeight: 1.5 }}>
-            {isReveal ? t("onboarding.revealNotice") : t("onboarding.singleShowNotice")}
+            {isReveal && <>{t("onboarding.revealNotice")} </>}
+            {t("onboarding.singleShowNotice")}{" "}
+            {!isReveal && <span role="status">{t(`onboarding.write.${outcome}`)}</span>}
           </p>
           <div
             style={{
@@ -735,10 +734,7 @@ function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone:
       ) : (
         <>
           <p style={{ margin: `0 0 ${rem(18)}`, fontSize: TEXT.base, color: p.txt2, lineHeight: 1.5 }}>
-            <Trans
-              i18nKey="onboarding.alreadyShownNotice"
-              components={{ b: <b style={{ color: p.txt }} /> }}
-            />
+            {t(`onboarding.read.${read.status}`)} {t("onboarding.alreadyShownNotice")}
           </p>
           <Btn size="lg" full onClick={onDone} style={isMobile ? { minHeight: rem(48) } : undefined}>
             {t("onboarding.gotIt")}
@@ -794,18 +790,20 @@ function Unlock() {
   // Rust answered — or will, if the answer is still on its way after the grace.
   const gateRemembers = useRef<Promise<boolean>>(Promise.resolve(false));
 
-  // prefill the Secret Key from the OS keychain if it was saved on this device
-  // (cached read — at most one keychain access per process)
+  const edited = useRef(false);
+  const [readStatus, setReadStatus] = useState<api.KeyRead["status"] | null>(null);
   useEffect(() => {
     if (gateMode) return;
-    readSecretKeyOnce()
-      .then((k) => {
-        if (k) {
-          setSecretKey(k);
-          setFromKeychain(true);
-        }
-      })
-      .catch(() => {});
+    let active = true;
+    void prefillSecretKey().then((result) => {
+      if (!active || edited.current) return;
+      setReadStatus(result.status);
+      if ("key" in result) {
+        setSecretKey(result.key);
+        setFromKeychain(true);
+      }
+    });
+    return () => { active = false; };
   }, [gateMode]);
 
   // The answer below never holds the password path back for long: past the
@@ -961,12 +959,16 @@ function Unlock() {
       if (!fromKeychain) {
         const stale = bio.notice === "noSecretKey";
         void (gateMode ? gateRemembers.current : Promise.resolve(false)).then((remembered) => {
-          if (!remembered || stale) rememberSecretKey(cleanKey);
+          if (!remembered || stale) {
+            void rememberSecretKey(cleanKey).then((status) => {
+              if (status !== "saved") toast(t(`onboarding.write.${status}`), "warn");
+            });
+          }
         });
       }
       await afterUnlock();
     } catch (e) {
-      logWarn(`unlock failed: ${apiErrorMessage(e)}`);
+      if (fromKeychain) setReadStatus(null);
       toast(apiErrorMessage(e), "err");
       setBusy(false);
     }
@@ -1106,20 +1108,20 @@ function Unlock() {
             value={secretKey}
             autoFocus={!fromKeychain}
             onChange={(v) => {
+              edited.current = true;
+              setReadStatus(null);
               setSecretKey(v);
               setFromKeychain(false);
             }}
             placeholder="A3-7KQX2-…"
           />
         </Field>
-        {fromKeychain && (
-          <div
-            style={{ display: "flex", alignItems: "center", gap: rem(6), fontSize: TEXT.small, color: p.green }}
-          >
-            <Icon name="shieldcheck" size={12} color={p.green} />
-            {t("onboarding.loadedFromKeychain")}
-          </div>
-        )}
+        <div role="status" style={{ fontSize: TEXT.small, color: p.txt2 }}>
+          {requiresPassword === null ? t("onboarding.manualUnknown") : requiresPassword
+            ? t("onboarding.manualBoth") : t("onboarding.manualKey")}{" "}
+          {!gateMode && (readStatus ? t(`onboarding.read.${readStatus}`) :
+            fromKeychain && t("onboarding.checkPrefill"))}
+        </div>
         <div style={{ margin: `${rem(5)} 0` }}>
           <Btn
             size="lg"
@@ -1523,6 +1525,7 @@ export function EntryOverlays() {
   const setOverlay = useApp((s) => s.setOverlay);
   const instanceExists = useApp((s) => s.instanceExists);
   const [secretKey, setSecretKey] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<WriteOutcome>("unknown");
 
   if (overlay === "onboarding") {
     return (
@@ -1530,7 +1533,8 @@ export function EntryOverlays() {
         onCreated={(sk) => {
           setSecretKey(sk);
           // remember on this trusted device for quick unlock (single write)
-          rememberSecretKey(sk);
+          setOutcome("unknown");
+          void rememberSecretKey(sk).then(setOutcome);
           useApp.setState({ instanceExists: true, unlocked: true });
           setOverlay("kit");
         }}
@@ -1540,6 +1544,7 @@ export function EntryOverlays() {
   if (overlay === "kit") {
     return (
       <EmergencyKit
+        outcome={outcome}
         secretKey={secretKey}
         onDone={async () => {
           setSecretKey(null);

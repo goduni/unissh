@@ -940,7 +940,10 @@ fn unlock_with_stored_password(
         }
     };
     match core.unlock_unless_locked_since(began, Some(password), String::clone(&secret_key_hex)) {
-        Ok(()) => Ok(BiometricUnlockOutcome::Unlocked),
+        Ok(()) => {
+            crate::keychain::verified(&secret_key_hex);
+            Ok(BiometricUnlockOutcome::Unlocked)
+        }
         // A lock landed after this attempt began: the core installed nothing.
         Err(FfiError::Locked) => Ok(BiometricUnlockOutcome::Superseded),
         // The stored password no longer opens the keyset: it was changed.
@@ -978,7 +981,10 @@ fn unlock_behind_presence(
         }
     }
     match core.unlock_unless_locked_since(began, None, String::clone(&secret_key_hex)) {
-        Ok(()) => Ok(BiometricUnlockOutcome::Unlocked),
+        Ok(()) => {
+            crate::keychain::verified(&secret_key_hex);
+            Ok(BiometricUnlockOutcome::Unlocked)
+        }
         // A lock landed after this attempt began: the core installed nothing.
         Err(FfiError::Locked) => Ok(BiometricUnlockOutcome::Superseded),
         // The remembered key no longer opens this vault (it belongs to

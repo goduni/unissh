@@ -395,6 +395,7 @@ pub async fn create_account(
         move || Ok(core.create_account(password)?),
     ))
     .await?;
+    crate::keychain::verified(&secret_key);
     Ok(secret_key)
 }
 
@@ -413,7 +414,10 @@ pub async fn unlock(
         attempts.supersede();
         // `Ok` only with the vault open: a lock that landed while the keys were
         // being derived wins in the core, and this fails as `Locked`.
-        core.unlock(password, secret_key_hex)
+        let key = zeroize::Zeroizing::new(secret_key_hex);
+        core.unlock(password, String::clone(&key))?;
+        crate::keychain::verified(&key);
+        Ok(())
     })
     .await?;
     resume_after_unlock(&app);
