@@ -172,12 +172,11 @@ function Modal({ children, w = 460 }: { children: React.ReactNode; w?: number })
   );
 }
 
-function Stepper({ step, isMobile }: { step: number; isMobile?: boolean }) {
+function Stepper({ step, isMobile }: { step: 0 | 1; isMobile?: boolean }) {
   const p = usePalette();
   const { t } = useTranslation();
   const steps = [
     t("onboarding.step.instance"),
-    t("onboarding.step.masterPassword"),
     t("onboarding.step.emergencyKit"),
   ];
   return (
@@ -185,7 +184,6 @@ function Stepper({ step, isMobile }: { step: number; isMobile?: boolean }) {
       style={{
         display: "flex",
         alignItems: "center",
-        // wrap on desktop too: 3 long RU step labels exhaust the ~400px card and hyphen-break
         flexWrap: "wrap",
         gap: isMobile ? `${rem(8)} ${rem(6)}` : rem(10),
         marginBottom: rem(26),
@@ -193,7 +191,7 @@ function Stepper({ step, isMobile }: { step: number; isMobile?: boolean }) {
     >
       {steps.map((s, i) => (
         <React.Fragment key={s}>
-          <div style={{ display: "flex", alignItems: "center", gap: isMobile ? rem(6) : rem(8) }}>
+          <div aria-current={i === step ? "step" : undefined} style={{ display: "flex", alignItems: "center", gap: isMobile ? rem(6) : rem(8) }}>
             <span
               style={{
                 width: rem(24),
@@ -251,7 +249,7 @@ function pwStrength(pw: string): number {
   return Math.min(4, s);
 }
 
-function Onboarding({ onCreated }: { onCreated: (secretKey: string) => void }) {
+export function Onboarding({ onCreated }: { onCreated: (secretKey: string) => void }) {
   const p = usePalette();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -411,41 +409,31 @@ function Onboarding({ onCreated }: { onCreated: (secretKey: string) => void }) {
           />
         </span>
       </div>
-      <CliTools compact />
       <Btn
         size="lg"
         icon={busy ? undefined : "key"}
         full
+        wrap
         onClick={create}
         disabled={!canCreate}
         style={isMobile ? { minHeight: rem(48) } : undefined}
       >
         {busy ? <Spinner size={16} color={p.accentInk} /> : t("onboarding.generateSecretKey")}
       </Btn>
-      <Btn full variant="ghost" disabled={busy} style={{ marginTop: rem(10) }}
-        onClick={() => useApp.getState().setOverlay("recover")}>
-        {t("serverCloud.branchIdentity")} · {t("serverCloud.identityCta")}
-      </Btn>
-      <button
-        onClick={() => useApp.getState().setOverlay("join")}
-        disabled={busy}
-        style={{
-          display: "block",
-          width: "100%",
-          marginTop: rem(14),
-          padding: 0,
-          background: "none",
-          border: "none",
-          cursor: busy ? "default" : "pointer",
-          fontFamily: UI,
-          fontSize: TEXT.base,
-          color: p.txt3,
-          textAlign: "center",
-        }}
-      >
-        {t("onboarding.haveAccount")}{" "}
-        <span style={{ color: p.accentText, fontWeight: 600 }}>{t("onboarding.connectDevice")}</span>
-      </button>
+      <div role="group" aria-labelledby="returning-user" style={{ textAlign: "center", margin: `${rem(18)} 0` }}>
+        <div id="returning-user" style={{ fontSize: TEXT.base, color: p.txt2, marginBottom: rem(8) }}>
+          {t("onboarding.haveAccount")}
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: rem(6) }}>
+          <Btn variant="ghost" disabled={busy} onClick={() => useApp.getState().setOverlay("recover")}>
+            {t("serverCloud.identityCta")}
+          </Btn>
+          <Btn variant="ghost" wrap disabled={busy} onClick={() => useApp.getState().setOverlay("join")}>
+            {t("onboarding.connectDevice")}
+          </Btn>
+        </div>
+      </div>
+      <CliTools compact />
     </Modal>
   );
 }
@@ -519,7 +507,7 @@ function formatSecretKey(hex: string): string[] {
   return out;
 }
 
-function EmergencyKit({ secretKey, outcome, onDone }: { outcome: WriteOutcome; secretKey: string | null; onDone: () => void }) {
+export function EmergencyKit({ secretKey, outcome, onDone }: { outcome: WriteOutcome; secretKey: string | null; onDone: () => void }) {
   const p = usePalette();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -571,7 +559,7 @@ function EmergencyKit({ secretKey, outcome, onDone }: { outcome: WriteOutcome; s
 
   return (
     <Modal w={540}>
-      {!isReveal && <Stepper step={2} isMobile={isMobile} />}
+      {!isReveal && <Stepper step={1} isMobile={isMobile} />}
       <div style={{ display: "flex", alignItems: "center", gap: rem(10), marginBottom: rem(6) }}>
         <span
           style={{
@@ -589,7 +577,7 @@ function EmergencyKit({ secretKey, outcome, onDone }: { outcome: WriteOutcome; s
           <Icon name="key" size={20} color={p.amber} />
         </span>
         <h1
-          style={{ margin: 0, fontSize: TEXT.h2, fontWeight: 800, letterSpacing: rem(-0.5), whiteSpace: "nowrap" }}
+          style={{ margin: 0, fontSize: TEXT.h2, fontWeight: 800, letterSpacing: rem(-0.5) }}
         >
           {t("onboarding.yourSecretKey")}
         </h1>

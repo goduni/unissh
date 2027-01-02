@@ -1041,6 +1041,9 @@ function NewHostModal({ edit, onClose }: { edit?: ConnectionProfile; onClose: ()
           )}
 
           <Field label={t("modals.host.auth")} group>
+            <p style={{ margin: `0 0 ${rem(8)}`, color: p.txt2, fontSize: TEXT.small, lineHeight: 1.5 }}>
+              {t("modals.host.authHint")}
+            </p>
             <MPick
               value={auth}
               onChange={(v) => {
