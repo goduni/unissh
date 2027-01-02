@@ -242,11 +242,10 @@ where
         ),
     };
     // The SDK's error text can quote the client's first message; keep it out.
-    let running = handler
+    handler
         .serve_with_ct((LineLimit::new(reader), writer), cancellation)
         .await
-        .map_err(|_| io::Error::other("the MCP client did not complete initialization"))?;
-    running
+        .map_err(|_| io::Error::other("the MCP client did not complete initialization"))?
         .waiting()
         .await
         .map_err(|_| io::Error::other("the MCP session ended abnormally"))?;
