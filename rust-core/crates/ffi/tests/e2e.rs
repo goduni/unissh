@@ -1835,11 +1835,10 @@ mod pwserver {
             let pem = std::fs::read_to_string(&keypath).unwrap();
             let host_key = russh::keys::PrivateKey::from_openssh(&pem).unwrap();
 
-            let config = Arc::new(server::Config {
-                keys: vec![host_key],
-                auth_rejection_time: std::time::Duration::from_millis(10),
-                ..Default::default()
-            });
+            let mut server_config = server::Config::default();
+            server_config.keys = vec![host_key];
+            server_config.auth_rejection_time = std::time::Duration::from_millis(10);
+            let config = Arc::new(server_config);
 
             tokio::spawn(async move {
                 let _dir = dir; // keep the tempdir alive
@@ -2117,11 +2116,10 @@ mod promptserver {
             assert!(st.success());
             let pem = std::fs::read_to_string(&keypath).unwrap();
             let host_key = russh::keys::PrivateKey::from_openssh(&pem).unwrap();
-            let config = Arc::new(server::Config {
-                keys: vec![host_key],
-                auth_rejection_time: std::time::Duration::from_millis(10),
-                ..Default::default()
-            });
+            let mut server_config = server::Config::default();
+            server_config.keys = vec![host_key];
+            server_config.auth_rejection_time = std::time::Duration::from_millis(10);
+            let config = Arc::new(server_config);
             tokio::spawn(async move {
                 let _dir = dir; // keep the tempdir alive
                 loop {
@@ -2517,11 +2515,10 @@ mod fleetserver {
             assert!(st.success());
             let pem = std::fs::read_to_string(&keypath).unwrap();
             let host_key = russh::keys::PrivateKey::from_openssh(&pem).unwrap();
-            let config = Arc::new(server::Config {
-                keys: vec![host_key],
-                auth_rejection_time: Duration::from_millis(10),
-                ..Default::default()
-            });
+            let mut server_config = server::Config::default();
+            server_config.keys = vec![host_key];
+            server_config.auth_rejection_time = Duration::from_millis(10);
+            let config = Arc::new(server_config);
             tokio::spawn(async move {
                 let _dir = dir;
                 loop {

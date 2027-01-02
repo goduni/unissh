@@ -98,13 +98,12 @@ async fn start_server(allow_password: bool, kbd: Kbd) -> u16 {
     if kbd != Kbd::Off {
         methods.push(MethodKind::KeyboardInteractive);
     }
-    let config = Arc::new(server::Config {
-        keys: vec![host_key],
-        // Shorten the constant rejection time — otherwise every negative test waits 1s.
-        auth_rejection_time: std::time::Duration::from_millis(10),
-        methods,
-        ..Default::default()
-    });
+    let mut server_config = server::Config::default();
+    server_config.keys = vec![host_key];
+    // Shorten the constant rejection time — otherwise every negative test waits 1s.
+    server_config.auth_rejection_time = std::time::Duration::from_millis(10);
+    server_config.methods = methods;
+    let config = Arc::new(server_config);
 
     tokio::spawn(async move {
         loop {
