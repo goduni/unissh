@@ -1,29 +1,31 @@
-// Process-wide cache around the OS-keychain Secret Key. Each keychain access can
-// trigger a prompt (esp. macOS), so we read at most ONCE per process and update
-// the cache locally after a save. Shared by boot() (startup auto-unlock) and the
-// Unlock screen so they never both hit the keychain for the same value.
-
 import * as api from "@/bridge/api";
 
-let secretKeyRead: Promise<string | null> | null = null;
+export type WriteOutcome = "saved" | "failed" | "unsupported" | "unknown";
+let cached: Promise<api.KeyRead> | null = null;
 
-/** Read the Secret Key from the OS keychain, cached for the process lifetime. */
-export function readSecretKeyOnce(): Promise<string | null> {
-  if (!secretKeyRead) secretKeyRead = api.keychainGetSecretKey().catch(() => null);
-  return secretKeyRead;
+// Only unlock prefill may use the process cache or a legacy Linux copy.
+export function prefillSecretKey(): Promise<api.KeyRead> {
+  cached ??= api.keychainReadSecretKey(true).catch(() => ({ status: "unavailable" as const }));
+  return cached;
 }
 
-/** Persist the Secret Key to the keychain and prime the cache so later reads
- *  don't re-prompt. The write itself is best-effort. */
-export function rememberSecretKey(key: string) {
-  secretKeyRead = Promise.resolve(key);
-  api.keychainSaveSecretKey(key).catch(() => {});
+export async function readSecretKeyOnce() {
+  const result = await prefillSecretKey();
+  return "key" in result ? result.key : null;
 }
 
-/** Drop the cached Secret Key on lock / logout. JS strings can't be truly
- *  zeroized, but releasing the reference removes the long-lived guaranteed-live
- *  copy so GC can reclaim it — matching the user's "locked = secret gone from
- *  memory" expectation. Next read re-fetches from the keychain. */
+export async function revealSecretKey(): Promise<api.KeyRead> {
+  const result = await api.keychainReadSecretKey(false).catch(() => ({ status: "unavailable" as const }));
+  return result.status === "prefill" ? { status: "unavailable" } : result;
+}
+
+export async function rememberSecretKey(key: string): Promise<WriteOutcome> {
+  cached = Promise.resolve({ status: "prefill", key });
+  const capable = await api.keychainAvailable().catch(() => null);
+  if (capable === false) return "unsupported";
+  return api.keychainSaveSecretKey(key).then(() => "saved" as const, () => "failed" as const);
+}
+
 export function clearSecretKey() {
-  secretKeyRead = null;
+  cached = null;
 }

@@ -1676,7 +1676,7 @@ pub async fn server_escrow_fetch_and_unlock(
             blob,
             password,
             secret_key_hex,
-            crate::keychain::save_secret_key_now,
+            crate::keychain::save_installed_key,
         )?;
         Ok(account_id)
     });
@@ -1722,7 +1722,7 @@ pub async fn server_import_keyset_and_unlock(
                 keyset_blob,
                 password,
                 secret_key_hex,
-                crate::keychain::save_secret_key_now,
+                crate::keychain::save_installed_key,
             )
             .map_err(ApiError::from)
         },
@@ -1839,7 +1839,7 @@ pub async fn server_onboard_join(
                 &channel,
                 code,
                 password,
-                crate::keychain::save_secret_key_now,
+                crate::keychain::save_installed_key,
             )?;
             Ok(())
         },

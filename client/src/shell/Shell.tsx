@@ -422,6 +422,7 @@ function NavItem({
         alignItems: "center",
         gap: rem(8),
         height: rem(32),
+        flexShrink: 0,
         // Reference nav: full-bleed row, no rounded pill / side margin. The accent
         // tick sits flush at the sidebar's left edge; accent is reserved for it.
         width: "100%",
@@ -1010,7 +1011,7 @@ export function Sidebar({
       }}
     >
       <ResizeHandle side="right" onDrag={onResize} />
-      <div style={{ overflow: "hidden", flex: 1, display: "flex", flexDirection: "column" }}>
+      <div style={{ overflowY: "auto", overflowX: "hidden", flex: 1, display: "flex", flexDirection: "column" }}>
         <NavGroup
           label={t("shell.groupsHeader")}
           action={
@@ -1069,7 +1070,7 @@ export function Sidebar({
             />
           )}
         </NavGroup>
-        <NavGroup label={t("shell.operationsHeader")}>
+        <NavGroup label={t("shell.connectionsHeader")}>
           <NavItem
             icon="terminal"
             label={t("nav.terminals")}
@@ -1092,6 +1093,14 @@ export function Sidebar({
             badge={editsNeedingAttention ? p.amber : undefined}
             onClick={() => ctx.go("sftp")}
           />
+          <NavItem
+            icon="key"
+            label={t("shell.keysAndSecrets")}
+            active={VAULT_ROUTES.includes(route)}
+            onClick={() => ctx.go("keys")}
+          />
+        </NavGroup>
+        <NavGroup label={t("shell.toolsHeader")}>
           <NavItem icon="radio" label={t("nav.run")} active={RUN_ROUTES.includes(route)} onClick={() => ctx.go("run")} />
           {isDesktopOs() && (
             <NavItem
@@ -1103,18 +1112,10 @@ export function Sidebar({
               onClick={() => ctx.go("mcp")}
             />
           )}
-        </NavGroup>
-        <NavGroup label={t("shell.vaultNetworkHeader")}>
           {/* Sidebar numbers are LIVE state (open terminals, active tunnels) or
               host-filter cardinality — never inventory size. Secrets/Known counts
               were shelf-stock trivia; an active tunnel is something running that
               you may have forgotten about, so it earns both number and dot. */}
-          <NavItem
-            icon="key"
-            label={t("nav.secrets")}
-            active={VAULT_ROUTES.includes(route)}
-            onClick={() => ctx.go("keys")}
-          />
           <NavItem
             icon="branch"
             label={t("nav.tunnels")}

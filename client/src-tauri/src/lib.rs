@@ -541,7 +541,7 @@ pub fn run() {
             // keychain (Secret Key on trusted device)
             keychain::keychain_available,
             keychain::keychain_save_secret_key,
-            keychain::keychain_get_secret_key,
+            keychain::keychain_read_secret_key,
             keychain::keychain_unlock,
             keychain::keychain_delete_secret_key,
             // unlock with Touch ID (macOS) or Windows Hello (Windows); reports

@@ -874,7 +874,11 @@ export const cancelDispose = (id: string) => invoke<void>("cancel_dispose", { id
 export const keychainAvailable = () => invoke<boolean>("keychain_available");
 export const keychainSaveSecretKey = (secretKey: string) =>
   invoke<void>("keychain_save_secret_key", { secretKey });
-export const keychainGetSecretKey = () => invoke<string | null>("keychain_get_secret_key");
+export type KeyRead =
+  | { status: "current" | "prefill"; key: string }
+  | { status: "unsupported" | "missing" | "inaccessible" | "unavailable" | "stale" };
+export const keychainReadSecretKey = (prefill: boolean) =>
+  invoke<KeyRead>("keychain_read_secret_key", { prefill });
 /** Trusted-device auto-unlock done in Rust: the Secret Key never enters JS. */
 export const keychainUnlock = (password: string | null) =>
   invoke<void>("keychain_unlock", { password });

@@ -84,6 +84,7 @@ const loadHostSort = (): SortKey => {
 
 // ── HostCard (density: cards) ──────────────────────────────────
 function HostCard({
+  actionsBelow,
   h,
   tag,
   selected,
@@ -98,6 +99,7 @@ function HostCard({
   draggable,
   onDragStart,
 }: {
+  actionsBelow: boolean;
   h: ConnectionProfile;
   /** The host's effective colour tag (own or its groups'), see appearance.ts. */
   tag: TagColor | null;
@@ -319,7 +321,7 @@ function HostCard({
         {/* Touch: Connect straight off the card, as on the desktop. Without this a
             phone had to open the detail screen to reach it — the desktop's own
             double-click and hover-Connect are both unreachable by a finger. */}
-        {touch && (
+        {touch && !actionsBelow && (
           <div style={{ display: "flex", gap: rem(6), flexShrink: 0 }}>
             <Btn
               size="md"
@@ -353,7 +355,7 @@ function HostCard({
         )}
       </div>
 
-      {!touch && show && (
+      {!touch && show && !actionsBelow && (
         <div
           style={{
             position: "absolute",
@@ -1692,6 +1694,7 @@ export function ViewHosts() {
   // Clamped at RENDER: the list shrinks under the highlight on every keystroke,
   // and a highlight left past the end paints nothing while Enter quietly does
   // nothing either — the exact "as if focus is lost" this screen was reported for.
+  const firstProfile = hosts.length === 1 && shown.length === 1 && !sel.length && !loading ? shown[0] : null;
   const cursorIdx = shown.length === 0 ? -1 : Math.min(cursor, shown.length - 1);
   // Paint the highlight only while the keys that move it will actually arrive:
   // the box focused AND something typed. A ring left behind after the user clicks
@@ -2459,12 +2462,12 @@ export function ViewHosts() {
                   {t("hosts.emptyVaultHint")}
                 </div>
               </div>
-              <div style={{ display: "flex", gap: rem(10) }}>
-                <Btn variant="ghost" size="sm" icon="download" onClick={() => ctx.openImport()}>
-                  {t("hosts.importSshConfig")}
-                </Btn>
+              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: rem(10) }}>
                 <Btn size="sm" icon="plus" onClick={() => ctx.onNewHost()}>
                   {t("hosts.newHost")}
+                </Btn>
+                <Btn variant="ghost" size="sm" icon="download" onClick={() => ctx.openImport()}>
+                  {t("hosts.importSshConfig")}
                 </Btn>
               </div>
             </div>
@@ -2539,6 +2542,7 @@ export function ViewHosts() {
             >
               {shown.map((h, i) => (
                 <HostCard
+                  actionsBelow={!!firstProfile}
                   key={h.profileId}
                   h={h}
                   tag={hostTags.get(h.profileId) ?? null}
@@ -2583,6 +2587,15 @@ export function ViewHosts() {
                   onDragStart={(e) => beginHostDrag(h.profileId, e)}
                 />
               ))}
+            </div>
+          )}
+          {/* The first profile has room for both labeled actions in either density. */}
+          {firstProfile && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: rem(8), marginTop: rem(12) }}>
+              <Btn icon="terminal" style={{ minHeight: touch ? SIZE.tapMin : undefined }} onClick={() => ctx.connect(firstProfile)}>{t("hosts.connect")}</Btn>
+              <Btn variant="ghost" icon="folders" style={{ minHeight: touch ? SIZE.tapMin : undefined }} onClick={() => void ctx.connectSftp(firstProfile)}>
+                {t("hosts.openSftp")}
+              </Btn>
             </div>
           )}
         </div>

@@ -1,5 +1,4 @@
-// Entry flow overlays — onboarding (create_account), Emergency Kit (one-time
-// Secret Key reveal), and unlock. All wired to the real core.
+// Entry flow overlays — onboarding, Emergency Kit and unlock.
 
 import React, { useEffect, useReducer, useRef, useState } from "react";
 import { writeSecretToClipboard } from "@/bridge/clipboard";
@@ -23,7 +22,7 @@ import { useIsMobile, useNarrow } from "@/store/responsive";
 import { toast } from "@/store/toast";
 import { guard } from "@/store/action";
 import * as api from "@/bridge/api";
-import { readSecretKeyOnce, rememberSecretKey } from "@/bridge/secretKey";
+import { prefillSecretKey, revealSecretKey, rememberSecretKey, type WriteOutcome } from "@/bridge/secretKey";
 import { logWarn } from "@/bridge/log";
 import { apiErrorMessage, type PairingPayload } from "@/bridge/types";
 import { currentLang, LANG_LABELS, LANGS, setLang, useTranslation, Trans } from "@/i18n";
@@ -173,12 +172,11 @@ function Modal({ children, w = 460 }: { children: React.ReactNode; w?: number })
   );
 }
 
-function Stepper({ step, isMobile }: { step: number; isMobile?: boolean }) {
+function Stepper({ step, isMobile }: { step: 0 | 1; isMobile?: boolean }) {
   const p = usePalette();
   const { t } = useTranslation();
   const steps = [
     t("onboarding.step.instance"),
-    t("onboarding.step.masterPassword"),
     t("onboarding.step.emergencyKit"),
   ];
   return (
@@ -186,7 +184,6 @@ function Stepper({ step, isMobile }: { step: number; isMobile?: boolean }) {
       style={{
         display: "flex",
         alignItems: "center",
-        // wrap on desktop too: 3 long RU step labels exhaust the ~400px card and hyphen-break
         flexWrap: "wrap",
         gap: isMobile ? `${rem(8)} ${rem(6)}` : rem(10),
         marginBottom: rem(26),
@@ -194,7 +191,7 @@ function Stepper({ step, isMobile }: { step: number; isMobile?: boolean }) {
     >
       {steps.map((s, i) => (
         <React.Fragment key={s}>
-          <div style={{ display: "flex", alignItems: "center", gap: isMobile ? rem(6) : rem(8) }}>
+          <div aria-current={i === step ? "step" : undefined} style={{ display: "flex", alignItems: "center", gap: isMobile ? rem(6) : rem(8) }}>
             <span
               style={{
                 width: rem(24),
@@ -252,7 +249,7 @@ function pwStrength(pw: string): number {
   return Math.min(4, s);
 }
 
-function Onboarding({ onCreated }: { onCreated: (secretKey: string) => void }) {
+export function Onboarding({ onCreated }: { onCreated: (secretKey: string) => void }) {
   const p = usePalette();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -274,7 +271,7 @@ function Onboarding({ onCreated }: { onCreated: (secretKey: string) => void }) {
       useApp.setState({ requiresPassword: usePwd });
       onCreated(sk);
     } catch (e) {
-      logWarn(`account creation failed: ${apiErrorMessage(e)}`);
+      logWarn("account creation failed");
       toast(apiErrorMessage(e), "err");
       setBusy(false);
     }
@@ -408,46 +405,35 @@ function Onboarding({ onCreated }: { onCreated: (secretKey: string) => void }) {
             i18nKey="onboarding.secretKeyNotice"
             components={{
               b: <b style={{ color: p.txt }} />,
-              once: <b style={{ color: p.txt }} />,
             }}
           />
         </span>
       </div>
-      <CliTools compact />
       <Btn
         size="lg"
         icon={busy ? undefined : "key"}
         full
+        wrap
         onClick={create}
         disabled={!canCreate}
         style={isMobile ? { minHeight: rem(48) } : undefined}
       >
         {busy ? <Spinner size={16} color={p.accentInk} /> : t("onboarding.generateSecretKey")}
       </Btn>
-      <Btn full variant="ghost" disabled={busy} style={{ marginTop: rem(10) }}
-        onClick={() => useApp.getState().setOverlay("recover")}>
-        {t("serverCloud.branchIdentity")} · {t("serverCloud.identityCta")}
-      </Btn>
-      <button
-        onClick={() => useApp.getState().setOverlay("join")}
-        disabled={busy}
-        style={{
-          display: "block",
-          width: "100%",
-          marginTop: rem(14),
-          padding: 0,
-          background: "none",
-          border: "none",
-          cursor: busy ? "default" : "pointer",
-          fontFamily: UI,
-          fontSize: TEXT.base,
-          color: p.txt3,
-          textAlign: "center",
-        }}
-      >
-        {t("onboarding.haveAccount")}{" "}
-        <span style={{ color: p.accentText, fontWeight: 600 }}>{t("onboarding.connectDevice")}</span>
-      </button>
+      <div role="group" aria-labelledby="returning-user" style={{ textAlign: "center", margin: `${rem(18)} 0` }}>
+        <div id="returning-user" style={{ fontSize: TEXT.base, color: p.txt2, marginBottom: rem(8) }}>
+          {t("onboarding.haveAccount")}
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: rem(6) }}>
+          <Btn variant="ghost" disabled={busy} onClick={() => useApp.getState().setOverlay("recover")}>
+            {t("serverCloud.identityCta")}
+          </Btn>
+          <Btn variant="ghost" wrap disabled={busy} onClick={() => useApp.getState().setOverlay("join")}>
+            {t("onboarding.connectDevice")}
+          </Btn>
+        </div>
+      </div>
+      <CliTools compact />
     </Modal>
   );
 }
@@ -521,7 +507,7 @@ function formatSecretKey(hex: string): string[] {
   return out;
 }
 
-function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone: () => void }) {
+export function EmergencyKit({ secretKey, outcome, onDone }: { outcome: WriteOutcome; secretKey: string | null; onDone: () => void }) {
   const p = usePalette();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -531,21 +517,20 @@ function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone:
   // and re-save it (the "pull the keychain key again" path). Works only where a key
   // is stored (a trusted, already-unlocked device); null elsewhere (e.g. Android).
   const isReveal = !secretKey;
-  const [revealed, setRevealed] = useState<string | null>(null);
+  const [read, setRead] = useState<api.KeyRead>({ status: "unavailable" });
   const [loading, setLoading] = useState(isReveal);
   useEffect(() => {
     if (!isReveal) return;
     let alive = true;
-    api
-      .keychainGetSecretKey()
-      .then((k) => alive && setRevealed(k))
+    revealSecretKey()
+      .then((k) => alive && setRead(k))
       .catch(() => {})
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
   }, [isReveal]);
-  const key = secretKey ?? revealed;
+  const key = secretKey ?? (read.status === "current" ? read.key : null);
   const segs = key ? formatSecretKey(key) : [];
 
   const copy = async () => {
@@ -574,7 +559,7 @@ function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone:
 
   return (
     <Modal w={540}>
-      {!isReveal && <Stepper step={2} isMobile={isMobile} />}
+      {!isReveal && <Stepper step={1} isMobile={isMobile} />}
       <div style={{ display: "flex", alignItems: "center", gap: rem(10), marginBottom: rem(6) }}>
         <span
           style={{
@@ -592,7 +577,7 @@ function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone:
           <Icon name="key" size={20} color={p.amber} />
         </span>
         <h1
-          style={{ margin: 0, fontSize: TEXT.h2, fontWeight: 800, letterSpacing: rem(-0.5), whiteSpace: "nowrap" }}
+          style={{ margin: 0, fontSize: TEXT.h2, fontWeight: 800, letterSpacing: rem(-0.5) }}
         >
           {t("onboarding.yourSecretKey")}
         </h1>
@@ -604,7 +589,9 @@ function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone:
       ) : key ? (
         <>
           <p style={{ margin: `0 0 ${rem(18)}`, fontSize: TEXT.base, color: p.txt2, lineHeight: 1.5 }}>
-            {isReveal ? t("onboarding.revealNotice") : t("onboarding.singleShowNotice")}
+            {isReveal && <>{t("onboarding.revealNotice")} </>}
+            {t("onboarding.singleShowNotice")}{" "}
+            {!isReveal && <span role="status">{t(`onboarding.write.${outcome}`)}</span>}
           </p>
           <div
             style={{
@@ -735,10 +722,7 @@ function EmergencyKit({ secretKey, onDone }: { secretKey: string | null; onDone:
       ) : (
         <>
           <p style={{ margin: `0 0 ${rem(18)}`, fontSize: TEXT.base, color: p.txt2, lineHeight: 1.5 }}>
-            <Trans
-              i18nKey="onboarding.alreadyShownNotice"
-              components={{ b: <b style={{ color: p.txt }} /> }}
-            />
+            {t(`onboarding.read.${read.status}`)} {t("onboarding.alreadyShownNotice")}
           </p>
           <Btn size="lg" full onClick={onDone} style={isMobile ? { minHeight: rem(48) } : undefined}>
             {t("onboarding.gotIt")}
@@ -794,18 +778,20 @@ function Unlock() {
   // Rust answered — or will, if the answer is still on its way after the grace.
   const gateRemembers = useRef<Promise<boolean>>(Promise.resolve(false));
 
-  // prefill the Secret Key from the OS keychain if it was saved on this device
-  // (cached read — at most one keychain access per process)
+  const edited = useRef(false);
+  const [readStatus, setReadStatus] = useState<api.KeyRead["status"] | null>(null);
   useEffect(() => {
     if (gateMode) return;
-    readSecretKeyOnce()
-      .then((k) => {
-        if (k) {
-          setSecretKey(k);
-          setFromKeychain(true);
-        }
-      })
-      .catch(() => {});
+    let active = true;
+    void prefillSecretKey().then((result) => {
+      if (!active || edited.current) return;
+      setReadStatus(result.status);
+      if ("key" in result) {
+        setSecretKey(result.key);
+        setFromKeychain(true);
+      }
+    });
+    return () => { active = false; };
   }, [gateMode]);
 
   // The answer below never holds the password path back for long: past the
@@ -961,12 +947,16 @@ function Unlock() {
       if (!fromKeychain) {
         const stale = bio.notice === "noSecretKey";
         void (gateMode ? gateRemembers.current : Promise.resolve(false)).then((remembered) => {
-          if (!remembered || stale) rememberSecretKey(cleanKey);
+          if (!remembered || stale) {
+            void rememberSecretKey(cleanKey).then((status) => {
+              if (status !== "saved") toast(t(`onboarding.write.${status}`), "warn");
+            });
+          }
         });
       }
       await afterUnlock();
     } catch (e) {
-      logWarn(`unlock failed: ${apiErrorMessage(e)}`);
+      if (fromKeychain) setReadStatus(null);
       toast(apiErrorMessage(e), "err");
       setBusy(false);
     }
@@ -1106,20 +1096,20 @@ function Unlock() {
             value={secretKey}
             autoFocus={!fromKeychain}
             onChange={(v) => {
+              edited.current = true;
+              setReadStatus(null);
               setSecretKey(v);
               setFromKeychain(false);
             }}
             placeholder="A3-7KQX2-…"
           />
         </Field>
-        {fromKeychain && (
-          <div
-            style={{ display: "flex", alignItems: "center", gap: rem(6), fontSize: TEXT.small, color: p.green }}
-          >
-            <Icon name="shieldcheck" size={12} color={p.green} />
-            {t("onboarding.loadedFromKeychain")}
-          </div>
-        )}
+        <div role="status" style={{ fontSize: TEXT.small, color: p.txt2 }}>
+          {requiresPassword === null ? t("onboarding.manualUnknown") : requiresPassword
+            ? t("onboarding.manualBoth") : t("onboarding.manualKey")}{" "}
+          {!gateMode && (readStatus ? t(`onboarding.read.${readStatus}`) :
+            fromKeychain && t("onboarding.checkPrefill"))}
+        </div>
         <div style={{ margin: `${rem(5)} 0` }}>
           <Btn
             size="lg"
@@ -1523,6 +1513,7 @@ export function EntryOverlays() {
   const setOverlay = useApp((s) => s.setOverlay);
   const instanceExists = useApp((s) => s.instanceExists);
   const [secretKey, setSecretKey] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<WriteOutcome>("unknown");
 
   if (overlay === "onboarding") {
     return (
@@ -1530,7 +1521,8 @@ export function EntryOverlays() {
         onCreated={(sk) => {
           setSecretKey(sk);
           // remember on this trusted device for quick unlock (single write)
-          rememberSecretKey(sk);
+          setOutcome("unknown");
+          void rememberSecretKey(sk).then(setOutcome);
           useApp.setState({ instanceExists: true, unlocked: true });
           setOverlay("kit");
         }}
@@ -1540,6 +1532,7 @@ export function EntryOverlays() {
   if (overlay === "kit") {
     return (
       <EmergencyKit
+        outcome={outcome}
         secretKey={secretKey}
         onDone={async () => {
           setSecretKey(null);
